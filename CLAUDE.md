@@ -28,21 +28,18 @@ healthcheck).
 
 ## Architecture (current packages under `ha_boss/`)
 
-- `core/` — config (Pydantic), config_service (DB-stored settings + instance
-  startup), database (SQLAlchemy async + migrations), ha_client (REST + a one-shot
-  WS helper for manifests/entity-registry), encryption, types, exceptions.
+- `core/` — config (Pydantic), database (SQLAlchemy async + migrations), ha_client
+  (REST + a one-shot WS helper for manifests/entity-registry), types, exceptions.
 - `monitoring/` — `state_tracker` (in-memory cache, **scoped by discovery**),
   `health_monitor` (detects unavailable/unknown/stale + cloud-aware grace),
   `websocket_client` (events + reload-triggered discovery refresh),
   `action_verifier`, `out_of_scope_audit`.
 - `discovery/` — `entity_discovery` (auto-discovery from automations/scenes/scripts),
-  `integration_classifier` (entity → `iot_class` via HA manifests, cloud detection).
+  `integration_classifier` (entity → `iot_class` via HA manifests, cloud detection),
+  `integration_manager` (`IntegrationDiscovery`, entity→integration mapping used by
+  state_tracker and the out-of-scope audit).
 - `notifications/` — `manager` (HA persistent + CLI + mobile-push channels),
-  `templates`.
-- `healing/` — **slimmed to two kept pieces**: `escalation.py`
-  (`NotificationEscalator`, the notify facade) and `integration_manager.py`
-  (`IntegrationDiscovery`, entity→integration mapping used by state_tracker and the
-  out-of-scope audit). The name is historical; there is no healing engine.
+  `templates`, `escalation` (`NotificationEscalator`, the notify facade).
 - `service/` — `main.py` orchestration (`HABossService`).
 - `cli/` — Typer CLI (`haboss`): `start`, `status`, `init`, `config`, `db`.
 

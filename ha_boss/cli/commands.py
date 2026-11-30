@@ -30,7 +30,7 @@ load_dotenv()
 # Create Typer app
 app = typer.Typer(
     name="haboss",
-    help="HA Boss - Home Assistant monitoring and auto-healing service",
+    help="HA Boss - Home Assistant monitor-and-notify watchdog",
     add_completion=False,
 )
 
@@ -270,7 +270,7 @@ def start(
     console.print(
         Panel.fit(
             "[bold cyan]HA Boss Service[/bold cyan]",
-            subtitle="Starting monitoring and auto-healing",
+            subtitle="Starting monitoring",
         )
     )
 

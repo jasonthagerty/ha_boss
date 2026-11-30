@@ -13,11 +13,11 @@ from ha_boss.core.exceptions import (
     DatabaseError,
 )
 from ha_boss.core.types import HealthIssue
-from ha_boss.healing.escalation import NotificationEscalator
-from ha_boss.healing.integration_manager import IntegrationDiscovery
+from ha_boss.discovery.integration_manager import IntegrationDiscovery
 from ha_boss.monitoring.health_monitor import HealthMonitor
 from ha_boss.monitoring.state_tracker import EntityState, StateTracker
 from ha_boss.monitoring.websocket_client import WebSocketClient
+from ha_boss.notifications.escalation import NotificationEscalator
 from ha_boss.notifications.manager import NotificationManager
 
 logger = logging.getLogger(__name__)
@@ -39,7 +39,6 @@ class HABossService:
     Coordinates all MVP components for multiple Home Assistant instances:
     - Per-instance WebSocket monitoring
     - Per-instance Health detection
-    - Per-instance Auto-healing with safety mechanisms
     - Per-instance Notification escalation
     - Shared database for all instances
     """
@@ -419,10 +418,9 @@ class HABossService:
         5. Entity discovery (auto-discovery from automations/scenes/scripts)
         6. State tracker with REST snapshot (filtered by discovery)
         7. Health monitor
-        8. Healing manager
-        9. Escalation manager
-        10. WebSocket connection and subscription
-        11. Background monitoring tasks (including periodic discovery)
+        8. Escalation manager
+        9. WebSocket connection and subscription
+        10. Background monitoring tasks (including periodic discovery)
 
         Raises:
             DatabaseError: Database initialization failed
