@@ -23,8 +23,9 @@ healthcheck).
 
 > `core/config_service.py` was removed in Phase 6. `HealingConfig`,
 > `IntelligenceConfig`, and `OutcomeValidationConfig` no longer exist in
-> `core/config.py`. DB tables they referenced are left in place (unused). Don't
-> build on them.
+> `core/config.py`. The ORM models for the removed features are gone too; their
+> tables are left in place in existing databases (unused, still created by the old
+> migrations) but are not created on a fresh install. Don't build on them.
 
 ## Architecture (current packages under `ha_boss/`)
 

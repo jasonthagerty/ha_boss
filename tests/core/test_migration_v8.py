@@ -12,6 +12,7 @@ from ha_boss.core.database import (
     Database,
     DatabaseVersion,
 )
+from ha_boss.core.migrations.v7_add_outcome_validation import migrate_v6_to_v7
 from ha_boss.core.migrations.v8_multi_level_healing import downgrade_v8_to_v7, migrate_v7_to_v8
 
 
@@ -21,8 +22,11 @@ async def v7_database(tmp_path: Path) -> AsyncGenerator[Database, None]:
     db_path = tmp_path / "test_v7.db"
     database = Database(str(db_path))
 
-    # Initialize database to v7 state
+    # Initialize database, then create the v7 tables the way a real v7 database
+    # got them (via the v7 migration; there are no ORM models for them anymore)
     await database.init_db()
+    async with database.async_session() as session:
+        await migrate_v6_to_v7(session)
 
     # Manually set version to 7 (simulating v7 database)
     async with database.async_session() as session:
@@ -519,11 +523,11 @@ async def test_migration_v7_to_v8_automation_health_status_unique_constraint(
 @pytest.mark.asyncio
 async def test_migration_v7_to_v8_preserves_outcome_patterns_data(session: AsyncSession) -> None:
     """Test that migration preserves existing automation_outcome_patterns data."""
-    # Insert test data before migration (include healing_success_count since it's now in the model)
+    # Insert test data before migration (v7 schema: no healing_* columns yet)
     await session.execute(text("""
         INSERT INTO automation_outcome_patterns
-        (instance_id, automation_id, entity_id, observed_state, occurrence_count, first_observed, last_observed, healing_success_count)
-        VALUES ('test_instance', 'test_auto', 'test_entity', 'on', 1, datetime('now'), datetime('now'), 0)
+        (instance_id, automation_id, entity_id, observed_state, occurrence_count, first_observed, last_observed)
+        VALUES ('test_instance', 'test_auto', 'test_entity', 'on', 1, datetime('now'), datetime('now'))
     """))
     await session.commit()
 
