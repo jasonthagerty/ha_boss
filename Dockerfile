@@ -53,8 +53,11 @@ RUN pip install --no-cache-dir .
 
 # Create directories for runtime data
 # /data holds the database and logs (bind-mount it: ./data:/data)
+# /app/data is a compatibility symlink for configs/mounts from the old template,
+# so a half-finished upgrade still writes into the mounted volume.
 RUN mkdir -p /app/config /data && \
-    chown -R haboss:haboss /app /data
+    chown -R haboss:haboss /app /data && \
+    ln -s /data /app/data
 
 # Add health check script (Python-based, no external dependencies)
 COPY --chmod=755 <<'EOF' /usr/local/bin/healthcheck.py
