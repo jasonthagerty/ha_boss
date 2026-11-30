@@ -4,7 +4,8 @@ import asyncio
 import json
 from datetime import UTC, timedelta
 from datetime import datetime as real_dt
-from unittest.mock import AsyncMock, patch
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -17,6 +18,15 @@ from ha_boss.monitoring.websocket_client import (
     WebSocketClient,
     create_websocket_client,
 )
+
+
+def _discard_task(coro: Any, *args: Any, **kwargs: Any) -> MagicMock:
+    """Stand-in for asyncio.create_task that never schedules the coroutine.
+
+    Closes it so it isn't reported as "never awaited".
+    """
+    coro.close()
+    return MagicMock()
 
 
 @pytest.fixture
@@ -345,7 +355,9 @@ async def test_reconnect_logic(ws_client):
     ws_client.subscribe_events = AsyncMock()
 
     with patch("asyncio.sleep"):  # Speed up test
-        with patch("asyncio.create_task"):  # Don't actually start listen loop
+        with patch(
+            "asyncio.create_task", side_effect=_discard_task
+        ):  # Don't actually start listen loop
             await ws_client._reconnect()
 
     assert attempt_count == 2
@@ -438,7 +450,7 @@ async def test_create_websocket_client_success(mock_config):
     mock_ws.close = AsyncMock()
 
     with patch("websockets.connect", new=AsyncMock(return_value=mock_ws)):
-        with patch("asyncio.create_task"):  # Don't start listen loop
+        with patch("asyncio.create_task", side_effect=_discard_task):  # Don't start listen loop
             client = await create_websocket_client(mock_config)
             assert client is not None
             assert client._running

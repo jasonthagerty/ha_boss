@@ -7,6 +7,7 @@ Tests verify multi-instance service architecture with:
 """
 
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -143,7 +144,11 @@ class TestHABossServiceStart:
             mock_websocket_client.return_value = mock_ws
 
             # Mock background task creation
-            with patch("asyncio.create_task", return_value=AsyncMock()):
+            def discard_task(coro: Any, *args: Any, **kwargs: Any) -> MagicMock:
+                coro.close()  # never scheduled; close so it isn't "never awaited"
+                return MagicMock()
+
+            with patch("asyncio.create_task", side_effect=discard_task):
                 await service.start()
 
             # Verify state

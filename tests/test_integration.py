@@ -114,7 +114,9 @@ async def test_service_full_startup_and_shutdown(integration_config: Config) -> 
         original_create_task = asyncio.create_task
 
         def mock_create_task(coro, *args, **kwargs):
-            # Instead of running the real coroutine, run dummy_coro
+            # Instead of running the real coroutine, run dummy_coro. Close the
+            # real one so it isn't reported as "never awaited".
+            coro.close()
             return original_create_task(dummy_coro())
 
         with patch("asyncio.create_task", side_effect=mock_create_task):
@@ -234,6 +236,7 @@ async def test_service_state_update_flow(integration_config: Config) -> None:
         original_create_task = asyncio.create_task
 
         def mock_create_task(coro, *args, **kwargs):
+            coro.close()
             return original_create_task(dummy_coro())
 
         with patch("asyncio.create_task", side_effect=mock_create_task):
@@ -317,6 +320,7 @@ async def test_service_graceful_shutdown_on_signal(integration_config: Config) -
         original_create_task = asyncio.create_task
 
         def mock_create_task(coro, *args, **kwargs):
+            coro.close()
             return original_create_task(dummy_coro())
 
         with patch("asyncio.create_task", side_effect=mock_create_task):
