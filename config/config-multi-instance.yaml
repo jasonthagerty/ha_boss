@@ -65,12 +65,12 @@ mode: "production"
 logging:
   level: "INFO"
   format: "text"
-  file: "/app/data/ha_boss.log"
+  file: "/data/ha_boss.log"
   max_size_mb: 10
   backup_count: 5
 
 database:
-  path: "/app/data/ha_boss.db"
+  path: "/data/ha_boss.db"
   echo: false
   retention_days: 30
 

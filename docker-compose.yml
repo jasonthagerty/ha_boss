@@ -22,7 +22,7 @@ services:
       # Configuration directory
       - ./config:/app/config:ro
       # Data directory (database, logs)
-      - ./data:/app/data:rw
+      - ./data:/data:rw
 
     # Network configuration
     networks:

@@ -161,14 +161,14 @@ mode: "production"
 logging:
   level: "INFO"  # DEBUG, INFO, WARNING, ERROR, CRITICAL
   format: "text"  # text (easier to read) or json (structured logging)
-  file: "/app/data/ha_boss.log"
+  file: "/data/ha_boss.log"
   max_size_mb: 10
   backup_count: 5
 
 # Database configuration
 database:
   # SQLite database path
-  path: "/app/data/ha_boss.db"
+  path: "/data/ha_boss.db"
 
   # Enable SQL query logging (debug only)
   echo: false

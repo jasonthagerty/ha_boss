@@ -52,8 +52,9 @@ COPY --from=builder /install /usr/local
 RUN pip install --no-cache-dir .
 
 # Create directories for runtime data
-RUN mkdir -p /app/config /app/data && \
-    chown -R haboss:haboss /app
+# /data holds the database and logs (bind-mount it: ./data:/data)
+RUN mkdir -p /app/config /data && \
+    chown -R haboss:haboss /app /data
 
 # Add health check script (Python-based, no external dependencies)
 COPY --chmod=755 <<'EOF' /usr/local/bin/healthcheck.py

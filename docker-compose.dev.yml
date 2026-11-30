@@ -17,4 +17,4 @@ services:
     # volumes:
     #   - ./ha_boss:/app/ha_boss:ro
     #   - ./config:/app/config:ro
-    #   - ./data:/app/data:rw
+    #   - ./data:/data:rw
