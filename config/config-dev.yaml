@@ -31,7 +31,6 @@ healing:
 
 notifications:
   on_healing_failure: true
-  weekly_summary: false
 
 logging:
   level: "DEBUG"            # Verbose logging for development

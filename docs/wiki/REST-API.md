@@ -23,7 +23,6 @@ The HA Boss REST API is a FastAPI-based service that exposes all HA Boss functio
 
 - **Real-time monitoring** - Entity states, health checks, and service status
 - **Pattern analysis** - Integration reliability and failure tracking
-- **Automation management** - AI-powered analysis and generation
 - **Manual healing** - On-demand integration reloads
 - **Historical data** - Event timelines and healing history
 
@@ -186,11 +185,10 @@ When using aggregate mode (`instance_id=all` or omitted), responses include an `
 │  └──────────────────────────────────┘  │
 │                                          │
 │  ┌──────────────────────────────────┐  │
-│  │   API Routes (5 modules)         │  │
+│  │   API Routes (4 modules)         │  │
 │  │   - status.py      (Status)      │  │
 │  │   - monitoring.py  (Entities)    │  │
 │  │   - patterns.py    (Analysis)    │  │
-│  │   - automations.py (AI)          │  │
 │  │   - healing.py     (Manual)      │  │
 │  └──────────────────────────────────┘  │
 │                                          │
@@ -287,7 +285,6 @@ ha_boss/api/
 │   ├── status.py      # Status & health
 │   ├── monitoring.py  # Entity monitoring
 │   ├── patterns.py    # Pattern analysis
-│   ├── automations.py # Automation management
 │   └── healing.py     # Manual healing
 └── static/            # Dashboard files
     ├── index.html
@@ -479,8 +476,7 @@ http://localhost:8000/api
 | **Status** | 2 endpoints | Service status and health checks |
 | **Monitoring** | 3 endpoints | Entity states and history |
 | **Discovery** | 5 endpoints | Auto-discovery of entities from automations |
-| **Patterns** | 3 endpoints | Reliability and failure analysis |
-| **Automations** | 3 endpoints | AI-powered automation management |
+| **Patterns** | 2 endpoints | Reliability and failure analysis |
 | **Healing** | 2 endpoints | Manual healing and history |
 
 ### Status & Health
@@ -507,7 +503,7 @@ Get current service status and statistics.
 
 Comprehensive health check for monitoring, load balancers, and service orchestration (Docker, Kubernetes, systemd).
 
-**Breaking Change (v2.0.0):** This endpoint was completely redesigned from a simple 4-check health check to a comprehensive tier-based system monitoring 22 components across 5 tiers. The old format is no longer supported.
+**Breaking Change (v2.0.0):** This endpoint was completely redesigned from a simple 4-check health check to a comprehensive tier-based system monitoring 20 components across 4 tiers. The old format is no longer supported.
 
 **HTTP Status Codes:**
 - `200 OK` - Status is "healthy" or "degraded" (service still functional)
@@ -515,7 +511,7 @@ Comprehensive health check for monitoring, load balancers, and service orchestra
 
 **Tier-Based Health System:**
 
-The health check evaluates 22 components across 5 priority tiers:
+The health check evaluates 20 components across 4 priority tiers:
 
 1. **Tier 1 (Critical)** - Service cannot run without these
    - `service_state`, `ha_rest_connection`, `database_accessible`, `configuration_valid`
@@ -532,10 +528,6 @@ The health check evaluates 22 components across 5 priority tiers:
 4. **Tier 4 (Healing)** - Auto-healing capability
    - `healing_manager_initialized`, `circuit_breakers_operational`, `healing_actions_recordable`
    - **Impact:** Any unhealthy/degraded component → overall status "degraded" (HTTP 200)
-
-5. **Tier 5 (Intelligence)** - Optional AI features (graceful degradation)
-   - `ollama_available`, `claude_available`
-   - **Impact:** Does NOT affect overall status (optional components)
 
 **Response Structure:**
 
@@ -647,21 +639,6 @@ The health check evaluates 22 components across 5 priority tiers:
     }
   },
 
-  "intelligence": {
-    "ollama_available": {
-      "status": "healthy",
-      "message": "Ollama is configured and enabled",
-      "last_update": null,
-      "details": {"url": "http://localhost:11434", "model": "llama3.1:8b"}
-    },
-    "claude_available": {
-      "status": "unknown",
-      "message": "Claude API is not configured",
-      "last_update": null,
-      "details": {"enabled": false}
-    }
-  },
-
   "performance": {
     "uptime_seconds": 86400.5,
     "memory_usage_mb": null,
@@ -748,7 +725,6 @@ HTTP Status: `503 Service Unavailable` (orchestration tools should restart)
 1. If any **Tier 1 (Critical)** component is `unhealthy` → overall status is `unhealthy` (HTTP 503)
 2. If any **Tier 2-4** component is `unhealthy` or `degraded` → overall status is `degraded` (HTTP 200)
 3. Otherwise → overall status is `healthy` (HTTP 200)
-4. **Tier 5 (Intelligence)** components do NOT affect overall status (graceful degradation)
 
 **Orchestration Integration Examples:**
 
@@ -1086,104 +1062,6 @@ Get failure event timeline.
     "resolution_time": "2025-01-20T11:05:00Z"
   }
 ]
-```
-
-#### GET /api/patterns/summary
-
-Get weekly summary statistics.
-
-**Parameters:**
-- `days` (int, 1-30, default: 7) - Days to summarize
-- `ai` (bool, default: false) - Include AI insights
-
-**Response:**
-```json
-{
-  "start_date": "2025-01-13T00:00:00Z",
-  "end_date": "2025-01-20T00:00:00Z",
-  "total_health_checks": 10000,
-  "total_failures": 50,
-  "total_healings": 45,
-  "success_rate": 90.0,
-  "top_failing_integrations": ["mqtt", "zwave"],
-  "ai_insights": "Your MQTT integration..."
-}
-```
-
-### Automation Management
-
-#### POST /api/automations/analyze
-
-Analyze an automation with AI.
-
-**Request:**
-```json
-{
-  "automation_id": "automation.lights_on"
-}
-```
-
-**Response:**
-```json
-{
-  "automation_id": "automation.lights_on",
-  "alias": "Lights On at Sunset",
-  "analysis": "This automation turns on lights...",
-  "suggestions": [
-    "Consider adding a condition...",
-    "Use sun elevation instead..."
-  ],
-  "complexity_score": 3
-}
-```
-
-**Status Codes:**
-- `200` - Success
-- `404` - Automation not found
-- `503` - AI not configured
-
-#### POST /api/automations/generate
-
-Generate automation from natural language.
-
-**Request:**
-```json
-{
-  "description": "Turn on lights when motion detected after sunset",
-  "mode": "single"
-}
-```
-
-**Response:**
-```json
-{
-  "automation_id": "automation.generated_12345",
-  "alias": "Motion Lights After Sunset",
-  "description": "Turn on lights when motion detected after sunset",
-  "yaml_content": "alias: Motion Lights...",
-  "validation_errors": null,
-  "is_valid": true
-}
-```
-
-#### POST /api/automations/create
-
-Create automation in Home Assistant.
-
-**Request:**
-```json
-{
-  "automation_yaml": "alias: My Automation\n..."
-}
-```
-
-**Response:**
-```json
-{
-  "success": true,
-  "automation_id": "automation.my_automation",
-  "message": "Automation created successfully"
-}
 ```
 
 ### Healing

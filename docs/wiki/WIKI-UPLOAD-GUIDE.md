@@ -11,7 +11,6 @@ The wiki documentation has been reorganized from the main repository into separa
 - **CLI-Commands.md** - Comprehensive CLI reference
 - **Configuration.md** - All configuration options
 - **Architecture.md** - System design and components
-- **AI-Features.md** - LLM integration and capabilities
 - **Development.md** - Contributing and testing guide
 - **Troubleshooting.md** - Common issues and solutions
 
@@ -40,7 +39,6 @@ The wiki documentation has been reorganized from the main repository into separa
    - Add complete CLI Commands reference
    - Add Configuration reference
    - Add Architecture documentation
-   - Add AI Features guide
    - Add Development guide
    - Add Troubleshooting guide
 
@@ -63,9 +61,8 @@ The wiki documentation has been reorganized from the main repository into separa
 3. CLI-Commands
 4. Configuration
 5. Architecture
-6. AI-Features
-7. Development
-8. Troubleshooting
+6. Development
+7. Troubleshooting
 
 ## Verification
 
@@ -127,7 +124,6 @@ Create a `_Sidebar.md` file in the wiki repo for easy navigation:
 
 **Usage**
 - [CLI Commands](CLI-Commands)
-- [AI Features](AI-Features)
 
 **Technical**
 - [Architecture](Architecture)

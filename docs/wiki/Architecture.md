@@ -16,7 +16,7 @@ This document provides a comprehensive overview of HA Boss's technical architect
 
 ## System Overview
 
-HA Boss is a standalone Python service that monitors Home Assistant instances, automatically heals integration failures, and provides AI-powered automation management. The architecture follows an MVP-first approach with three completed phases:
+HA Boss is a standalone Python service that monitors Home Assistant instances, automatically heals integration failures, and notifies when healing fails. The architecture follows an MVP-first approach with two completed phases:
 
 **Phase 1 (MVP - Complete):**
 - Real-time monitoring of Home Assistant entities via WebSocket
@@ -29,17 +29,6 @@ HA Boss is a standalone Python service that monitors Home Assistant instances, a
 - Integration reliability tracking (success rates, failure patterns)
 - Database schema for pattern storage
 - CLI reports for reliability analysis
-- Foundation for AI-driven insights
-
-**Phase 3 (AI-Powered Intelligence Layer - Complete):**
-- Local LLM integration (Ollama) for enhanced notifications
-- Claude API integration for complex reasoning and automation generation
-- Intelligent LLM router with local-first fallback strategy
-- Pattern-based anomaly detection with AI-generated insights
-- Weekly AI-analyzed summary reports
-- Automation analysis with optimization suggestions
-- Natural language automation generation
-- Performance benchmarks validating < 15s response times
 
 ### High-Level Architecture Diagram
 
@@ -49,7 +38,7 @@ HA Boss is a standalone Python service that monitors Home Assistant instances, a
 ├──────────────────────────────────────┤
 │  WebSocket Monitor ──▶ State Tracker│
 │  Health Monitor ──▶ Healing Manager  │
-│  Pattern Collector ──▶ AI Analyzer   │
+│  Pattern Collector                   │
 │  Notification Manager ◀── Escalation │
 └──────────────────────────────────────┘
          │                    │
@@ -74,13 +63,6 @@ HA Boss is a standalone Python service that monitors Home Assistant instances, a
 - **Typer**: CLI framework with rich formatting
 - **Docker**: Containerized deployment with multi-stage builds
 
-### AI/LLM Stack
-
-- **Ollama**: Local LLM inference (Llama 3.1 8B, Q4_K_M quantization)
-- **Claude API**: Optional cloud-based LLM for complex reasoning
-- **LLM Router**: Intelligent task routing with local-first fallback
-- **Performance**: < 15s response time for low-volume use (1-10 requests/day)
-
 ### Development Tools
 
 - **pytest**: Testing framework with async support
@@ -97,28 +79,15 @@ ha_boss/
 │   ├── core/                   # Core infrastructure
 │   │   ├── config.py          # Pydantic configuration models
 │   │   ├── ha_client.py       # Home Assistant API wrapper
-│   │   ├── database.py        # SQLAlchemy models and DB management
-│   │   └── llm_router.py      # LLM task routing
+│   │   └── database.py        # SQLAlchemy models and DB management
 │   ├── monitoring/             # Entity monitoring
 │   │   ├── state_tracker.py   # Track entity states
-│   │   ├── health_monitor.py  # Health checks and anomaly detection
-│   │   ├── websocket_client.py # WebSocket connection manager
-│   │   └── anomaly_detector.py # LLM-powered anomaly detection
+│   │   ├── health_monitor.py  # Health checks
+│   │   └── websocket_client.py # WebSocket connection manager
 │   ├── healing/                # Auto-healing system
 │   │   ├── integration_manager.py  # Integration discovery and reload
 │   │   ├── heal_strategies.py      # Healing strategies and logic
 │   │   └── escalation.py           # Notification escalation
-│   ├── intelligence/           # AI features
-│   │   ├── ollama_client.py   # Ollama client
-│   │   ├── claude_client.py   # Claude API client
-│   │   ├── llm_router.py      # Intelligent LLM routing
-│   │   ├── anomaly_detector.py # Pattern-based anomaly detection
-│   │   ├── weekly_summary.py  # AI-generated weekly reports
-│   │   ├── pattern_collector.py # Pattern data collection
-│   │   └── reliability_analyzer.py # Integration reliability analysis
-│   ├── automation/             # Automation management
-│   │   ├── analyzer.py        # Automation analysis
-│   │   └── generator.py       # AI automation generation
 │   ├── notifications/          # Notification system
 │   │   ├── manager.py         # Notification routing
 │   │   └── templates.py       # Message templates
@@ -150,7 +119,7 @@ ha_boss/
 When adding new features:
 
 1. **Core Infrastructure**: Place in `core/` (config, database, shared clients)
-2. **Feature-Specific Code**: Place in appropriate subdirectory (monitoring, healing, intelligence)
+2. **Feature-Specific Code**: Place in appropriate subdirectory (monitoring, healing)
 3. **Tests**: Mirror source structure in `tests/` directory
 4. **Documentation**: Add to `docs/` with wiki pages for major features
 
@@ -200,7 +169,6 @@ Multiple layers of protection prevent cascading failures:
 **Graceful Degradation:**
 - Continue operating with reduced functionality
 - Fall back to REST API if WebSocket fails
-- Skip unavailable LLMs and continue monitoring
 
 ### 3. Error Handling Strategy
 
@@ -241,7 +209,7 @@ SQLAlchemy async ORM with structured schema:
 - `health_events`: Historical health check results
 - `healing_actions`: Healing attempts and outcomes
 - `integrations`: Integration reliability metrics
-- `patterns`: Failure patterns for AI analysis
+- `patterns`: Failure patterns
 
 **Design Principles:**
 - Use type hints for all model fields
@@ -352,12 +320,11 @@ class Entity(Base):
 - Continuously monitor entity health
 - Detect unavailable/unknown states
 - Implement grace periods before triggering healing
-- Identify patterns and anomalies
+- Identify failure patterns
 
 **Key Features:**
 - Configurable health check intervals
 - Grace period support (avoid false positives)
-- Integration with AI anomaly detection
 - Health score calculation
 
 #### 4. Healing Manager (`healing/integration_manager.py`)
@@ -387,20 +354,6 @@ class Entity(Base):
 - Template-based message formatting
 - Notification throttling
 - Escalation support
-
-#### 6. LLM Router (`intelligence/llm_router.py`)
-
-**Responsibilities:**
-- Route LLM tasks to appropriate backend (Ollama/Claude)
-- Implement local-first fallback strategy
-- Handle LLM failures gracefully
-- Track LLM performance metrics
-
-**Key Features:**
-- Task complexity analysis
-- Automatic fallback on failure
-- Response caching
-- Performance monitoring
 
 ## Data Flow
 
@@ -616,7 +569,7 @@ CREATE TABLE integrations (
 ```sql
 CREATE TABLE patterns (
     id INTEGER PRIMARY KEY,
-    pattern_type TEXT NOT NULL,  -- failure, anomaly, etc.
+    pattern_type TEXT NOT NULL,  -- failure, etc.
     entity_id TEXT,
     integration_id TEXT,
     detected_at TIMESTAMP NOT NULL,
@@ -820,7 +773,7 @@ The MVP focuses on core monitoring and healing without unnecessary complexity:
 - Direct integration reloads
 - Basic notifications
 
-Advanced features (AI, pattern analysis, optimization) added incrementally after core stability proven.
+Advanced features (pattern analysis, optimization) added incrementally after core stability proven.
 
 ### 2. Safety First
 
@@ -844,20 +797,10 @@ When auto-healing fails, escalate to the user rather than failing silently:
 Collect patterns to improve effectiveness:
 - Track integration reliability metrics
 - Identify recurring failure patterns
-- Build historical context for AI analysis
 - Optimize healing strategies based on success rates
-
-### 5. Hybrid AI
-
-Balance local and cloud LLMs for best results:
-- **Local LLM (Ollama)**: Routine tasks, privacy-sensitive operations, offline capability
-- **Claude API**: Complex reasoning, automation generation, advanced analysis
-- **Intelligent routing**: Automatically select appropriate LLM based on task complexity
-- **Graceful fallback**: Continue operation if LLM unavailable
 
 ---
 
 **Related Documentation:**
 - [Development Guide](Development.md) - Setup, testing, and contribution guidelines
-- [AI Features](../AI_FEATURES.md) - Detailed LLM integration documentation
 - [Configuration Guide](https://github.com/jasonthagerty/ha_boss/wiki/Configuration) - Complete configuration reference

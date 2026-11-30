@@ -21,11 +21,6 @@ Comprehensive troubleshooting guide for HA Boss covering common issues, diagnost
   - [Healing Attempts Failing](#healing-attempts-failing)
   - [Healing Loops](#healing-loops)
   - [Circuit Breaker Tripped](#circuit-breaker-tripped)
-- [AI/LLM Issues](#aillm-issues)
-  - [Ollama Not Available](#ollama-not-available)
-  - [Slow LLM Responses](#slow-llm-responses)
-  - [Claude API Errors](#claude-api-errors)
-  - [AI Features Not Working](#ai-features-not-working)
 - [Docker Issues](#docker-issues)
   - [Container Won't Start](#container-wont-start)
   - [Container Keeps Restarting](#container-keeps-restarting)
@@ -558,8 +553,7 @@ docker-compose exec haboss sqlite3 /data/ha_boss.db "SELECT COUNT(*) FROM health
 **Common Causes**:
 1. Monitoring too many entities (thousands)
 2. Large database (old records not cleaned)
-3. Ollama model loaded in memory
-4. Memory leak (rare)
+3. Memory leak (rare)
 
 **Solutions**:
 
@@ -615,28 +609,7 @@ database:
 
 This automatically purges old records daily.
 
-#### 4. Optimize Ollama Usage
-
-If using Ollama LLM:
-
-```bash
-# Check Ollama memory usage
-docker stats haboss_ollama
-
-# Use smaller model
-# Edit config/config.yaml
-intelligence:
-  ollama_model: "llama3.1:3b"  # Smaller than 8b (uses ~4GB vs 8GB)
-```
-
-Or disable Ollama if not needed:
-
-```yaml
-intelligence:
-  ollama_enabled: false
-```
-
-#### 5. Increase Docker Memory Limit
+#### 4. Increase Docker Memory Limit
 
 **Docker Desktop**:
 1. Open Docker Desktop
@@ -688,10 +661,9 @@ docker-compose exec haboss haboss config show | grep interval
 
 **Common Causes**:
 1. Monitoring too many entities
-2. Ollama inference running continuously
-3. WebSocket reconnection loop
-4. Health check interval too short
-5. Database operations
+2. WebSocket reconnection loop
+3. Health check interval too short
+4. Database operations
 
 **Solutions**:
 
@@ -723,22 +695,7 @@ monitoring:
 
 Less frequent checks = lower CPU usage.
 
-#### 4. Check Ollama Usage
-
-```bash
-# Is Ollama constantly running inference?
-docker stats haboss_ollama
-
-# Check logs for excessive LLM calls
-docker-compose logs haboss | grep -i "ollama\|llm"
-```
-
-If Ollama running constantly:
-- Bug causing infinite LLM loop
-- Check GitHub issues
-- Disable temporarily: `ollama_enabled: false`
-
-#### 5. Database Optimization
+#### 4. Database Optimization
 
 ```bash
 # Check for slow queries
@@ -1288,489 +1245,6 @@ Fix underlying issues before increasing threshold.
 
 ---
 
-## AI/LLM Issues
-
-### Ollama Not Available
-
-**Symptoms**:
-- "Ollama not available" in logs
-- AI features disabled
-- Notifications without AI insights
-- LLM router shows no available LLMs
-
-**Diagnostic Commands**:
-
-```bash
-# Check if Ollama container running
-docker ps | grep ollama
-
-# Check Ollama logs
-docker logs haboss_ollama
-
-# Test Ollama API from host
-curl http://localhost:11434/api/tags
-
-# Test from HA Boss container
-docker-compose exec haboss curl http://ollama:11434/api/tags
-
-# Check Ollama models
-docker exec haboss_ollama ollama list
-
-# Verify HA Boss configuration
-docker-compose exec haboss haboss config show | grep -A5 ollama
-```
-
-**Common Causes**:
-1. Ollama container not running
-2. Model not downloaded
-3. Wrong Ollama URL in config
-4. Network connectivity between containers
-5. Ollama startup failure
-
-**Solutions**:
-
-#### 1. Start Ollama Container
-
-```bash
-# Check if Ollama service defined
-cat docker-compose.yml | grep -A10 ollama
-
-# Start Ollama
-docker-compose up -d ollama
-
-# Check status
-docker ps | grep ollama
-```
-
-#### 2. Download Model
-
-```bash
-# Pull recommended model
-docker exec haboss_ollama ollama pull llama3.1:8b
-
-# Verify download
-docker exec haboss_ollama ollama list
-
-# Should show:
-# NAME              ID              SIZE
-# llama3.1:8b       abc123          4.6 GB
-```
-
-#### 3. Fix Ollama URL
-
-**Docker Compose** - use service name:
-
-```yaml
-# config/config.yaml
-intelligence:
-  ollama_url: "http://ollama:11434"  # NOT localhost
-```
-
-**Local Ollama** - use localhost:
-
-```yaml
-intelligence:
-  ollama_url: "http://localhost:11434"
-```
-
-Restart after config change:
-```bash
-docker-compose restart haboss
-```
-
-#### 4. Check Network Connectivity
-
-```bash
-# From HA Boss container, test Ollama
-docker-compose exec haboss curl http://ollama:11434/api/tags
-
-# Should return JSON with model list
-```
-
-If fails, check network:
-
-```bash
-# Verify both on same network
-docker network inspect haboss_default | grep -A5 ollama
-docker network inspect haboss_default | grep -A5 haboss
-
-# Ensure depends_on in docker-compose.yml
-cat docker-compose.yml | grep -B5 -A2 depends_on
-```
-
-#### 5. Check Ollama Startup
-
-```bash
-# Check Ollama logs for errors
-docker logs haboss_ollama | grep -i error
-
-# Common issues:
-# - Port 11434 already in use
-# - Insufficient disk space
-# - Permissions issues
-```
-
-**Prevention**:
-- Use `depends_on: ollama` in docker-compose.yml
-- Pull models after first setup
-- Verify network configuration
-- Monitor Ollama health
-
----
-
-### Slow LLM Responses
-
-**Symptoms**:
-- AI operations take >30 seconds
-- Timeouts waiting for LLM
-- "LLM request timed out" errors
-- Notifications delayed
-
-**Diagnostic Commands**:
-
-```bash
-# Check Ollama resource usage
-docker stats haboss_ollama
-
-# Check CPU/GPU usage
-docker exec haboss_ollama nvidia-smi  # If GPU available
-
-# Test Ollama response time
-time docker exec haboss_ollama ollama run llama3.1:8b "Hello"
-
-# Check HA Boss LLM timeout setting
-docker-compose exec haboss haboss config show | grep timeout
-```
-
-**Common Causes**:
-1. CPU-only inference (no GPU)
-2. Model too large for hardware
-3. Insufficient RAM
-4. CPU throttling
-5. Other processes competing
-
-**Expected Performance** (CPU mode):
-- Short responses (150 tokens): 11-15 seconds
-- Medium responses (300 tokens): 20-30 seconds
-- Long responses (600 tokens): 50-70 seconds
-
-**Solutions**:
-
-#### 1. Use Smaller/Faster Model
-
-```yaml
-# config/config.yaml
-intelligence:
-  ollama_model: "mistral:7b"  # Faster than llama3.1:8b
-  # or
-  ollama_model: "llama3.1:3b"  # Even faster, lower quality
-```
-
-Download new model:
-```bash
-docker exec haboss_ollama ollama pull mistral:7b
-docker-compose restart haboss
-```
-
-#### 2. Increase Timeout
-
-If responses just need more time:
-
-```yaml
-intelligence:
-  ollama_timeout_seconds: 60  # Increase from 30
-```
-
-#### 3. Enable GPU Acceleration
-
-See [Issue #52](https://github.com/jasonthagerty/ha_boss/issues/52) for GPU setup.
-
-For Intel ARC GPU:
-
-```yaml
-# docker-compose.yml
-services:
-  ollama:
-    devices:
-      - /dev/dri:/dev/dri  # Intel GPU
-    environment:
-      - OLLAMA_GPU=1
-```
-
-#### 4. Reduce LLM Usage
-
-```yaml
-notifications:
-  ai_enhanced: false  # Disable AI in notifications
-```
-
-Or use LLM selectively:
-- Keep enabled for weekly summaries (background task)
-- Disable for real-time notifications
-
-#### 5. Check Resource Availability
-
-```bash
-# Check RAM usage
-free -h
-
-# Check CPU load
-uptime
-
-# Check if other processes competing
-top
-
-# Check disk I/O wait
-iostat
-```
-
-Close unnecessary processes or upgrade hardware.
-
-**Prevention**:
-- Use appropriate model size for hardware
-- Monitor LLM performance trends
-- Consider GPU if frequent LLM usage
-- Set realistic timeout values
-
----
-
-### Claude API Errors
-
-**Symptoms**:
-- "Claude API authentication failed"
-- "Rate limit exceeded"
-- "Claude API error" messages
-- Automation generation fails
-
-**Diagnostic Commands**:
-
-```bash
-# Check if Claude API key set
-docker-compose exec haboss env | grep CLAUDE
-
-# Check Claude configuration
-docker-compose exec haboss haboss config show | grep -A5 claude
-
-# Check logs for Claude errors
-docker-compose logs haboss | grep -i claude
-
-# Verify API key valid (from host)
-curl https://api.anthropic.com/v1/messages \
-  -H "x-api-key: YOUR_API_KEY" \
-  -H "anthropic-version: 2023-06-01" \
-  -H "content-type: application/json" \
-  -d '{"model":"claude-3-5-sonnet-20241022","max_tokens":10,"messages":[{"role":"user","content":"Hi"}]}'
-```
-
-**Common Causes**:
-1. Invalid or missing API key
-2. API key expired
-3. Rate limit exceeded
-4. Billing issue
-5. Network connectivity to Anthropic
-
-**Solutions**:
-
-#### 1. Verify API Key
-
-Check key is set correctly:
-
-```bash
-# View .env (be careful - contains secrets)
-cat .env | grep CLAUDE
-
-# Should show:
-# CLAUDE_API_KEY=sk-ant-...
-```
-
-If missing or wrong:
-
-1. Go to https://console.anthropic.com
-2. API Keys → Create Key
-3. Copy key (starts with `sk-ant-`)
-4. Update `.env`:
-
-```bash
-CLAUDE_API_KEY=sk-ant-api03-your-new-key
-```
-
-5. Restart:
-```bash
-docker-compose restart haboss
-```
-
-#### 2. Check API Key Permissions
-
-1. Go to https://console.anthropic.com/settings/keys
-2. Verify key has necessary permissions:
-   - Read access
-   - Write access
-3. Check expiration date (if set)
-
-#### 3. Check Rate Limits
-
-1. Go to https://console.anthropic.com/settings/limits
-2. Check current usage vs. limits
-3. If exceeded, wait for reset or upgrade plan
-
-Rate limits vary by plan:
-- Free tier: Very limited
-- Pay-as-you-go: Higher limits
-
-#### 4. Check Billing Status
-
-1. Go to https://console.anthropic.com/settings/billing
-2. Verify credit card on file
-3. Check for payment failures
-4. Ensure credits available (if prepaid)
-
-#### 5. Disable Claude if Not Needed
-
-If Claude causing issues and not critical:
-
-```yaml
-intelligence:
-  claude_enabled: false  # Disable Claude
-```
-
-You'll lose automation generation but keep local Ollama features.
-
-**Prevention**:
-- Set billing alerts at console.anthropic.com
-- Monitor usage regularly
-- Keep API key secure
-- Rotate keys periodically
-
----
-
-### AI Features Not Working
-
-**Symptoms**:
-- Notifications missing AI insights
-- No AI enhancements visible
-- Weekly summaries plain text only
-- LLM router shows "NO available LLMs"
-
-**Diagnostic Commands**:
-
-```bash
-# Check AI configuration
-docker-compose exec haboss haboss config show | grep -A20 intelligence
-
-# Check LLM router status in logs
-docker-compose logs haboss | grep -i "LLM Router"
-
-# Check if any LLM available
-docker-compose logs haboss | grep -E "Ollama.*initialized|Claude.*initialized"
-
-# Test Ollama
-curl http://localhost:11434/api/tags
-
-# Test Claude
-docker-compose exec haboss env | grep CLAUDE
-```
-
-**Checklist**:
-
-```bash
-# 1. Is ai_enhanced enabled?
-docker-compose exec haboss haboss config show | grep ai_enhanced
-# Should show: ai_enhanced: true
-
-# 2. Is at least one LLM enabled?
-docker-compose exec haboss haboss config show | grep -E "ollama_enabled|claude_enabled"
-# At least one should be: true
-
-# 3. Is LLM service running?
-docker ps | grep ollama  # If using Ollama
-docker-compose exec haboss env | grep CLAUDE_API_KEY  # If using Claude
-
-# 4. Are models available?
-docker exec haboss_ollama ollama list  # If using Ollama
-
-# 5. Any errors in logs?
-docker-compose logs haboss | grep -i error
-```
-
-**Solutions**:
-
-#### 1. Enable AI Features
-
-Edit `config/config.yaml`:
-
-```yaml
-notifications:
-  ai_enhanced: true  # Enable AI in notifications
-
-intelligence:
-  ollama_enabled: true  # Enable Ollama
-  ollama_url: "http://ollama:11434"
-  ollama_model: "llama3.1:8b"
-```
-
-#### 2. Verify LLM Service
-
-For Ollama:
-```bash
-# Start Ollama
-docker-compose up -d ollama
-
-# Pull model
-docker exec haboss_ollama ollama pull llama3.1:8b
-
-# Verify
-docker exec haboss_ollama ollama list
-```
-
-For Claude:
-```bash
-# Set API key in .env
-echo "CLAUDE_API_KEY=sk-ant-your-key" >> .env
-
-# Enable in config
-# intelligence:
-#   claude_enabled: true
-
-# Restart
-docker-compose restart haboss
-```
-
-#### 3. Check Graceful Degradation
-
-If LLM unavailable, HA Boss falls back to simple notifications:
-
-```bash
-# Check logs
-docker-compose logs haboss | grep -i "fallback\|degraded"
-
-# You'll see:
-# "LLM not available, using fallback notification"
-```
-
-This is expected if:
-- Ollama not running
-- Model not downloaded
-- Claude API key missing
-
-#### 4. Test LLM Manually
-
-```bash
-# Test Ollama
-docker exec haboss_ollama ollama run llama3.1:8b "Say hello"
-
-# Should get response in 5-15 seconds
-```
-
-If this works, HA Boss should be able to use it.
-
-**Prevention**:
-- Verify LLM setup during initial deployment
-- Monitor LLM availability
-- Check logs after configuration changes
-- Test features manually
-
----
-
 ## Docker Issues
 
 ### Container Won't Start
@@ -2138,7 +1612,6 @@ volumes:
 
 **Symptoms**:
 - Cannot reach Home Assistant from container
-- Cannot reach Ollama from HA Boss
 - DNS resolution failures
 - "Network unreachable" errors
 
@@ -2183,10 +1656,6 @@ services:
     networks:
       - haboss-network
 
-  ollama:
-    networks:
-      - haboss-network
-
   homeassistant:  # If in same compose
     networks:
       - haboss-network
@@ -2200,12 +1669,6 @@ networks:
 
 In Docker Compose, use service names instead of localhost:
 
-```yaml
-# config/config.yaml
-intelligence:
-  ollama_url: "http://ollama:11434"  # NOT localhost
-```
-
 ```bash
 # .env
 HA_URL=http://homeassistant:8123  # If in same compose
@@ -2218,7 +1681,6 @@ For services on host machine:
 ```bash
 # .env
 HA_URL=http://host.docker.internal:8123
-OLLAMA_URL=http://host.docker.internal:11434
 ```
 
 Note: `host.docker.internal` only works on Docker Desktop (Mac/Windows).
@@ -3092,19 +2554,6 @@ docker-compose logs haboss | grep "health check" | tail -20
 docker-compose logs haboss | grep -i error
 ```
 
-**Problem**: LLM not working?
-
-```bash
-# Check LLM initialization
-docker-compose logs haboss | grep -i "LLM Router"
-
-# Look for Ollama errors
-docker-compose logs haboss | grep -i ollama
-
-# Check for timeout errors
-docker-compose logs haboss | grep -i timeout
-```
-
 ### Log Rotation
 
 Check log rotation settings:
@@ -3243,7 +2692,6 @@ Run and share resulting `.tar.gz` file with support.
 
 **Always redact**:
 - `HA_TOKEN` values
-- `CLAUDE_API_KEY` values
 - Any `password` fields
 - Personal information
 

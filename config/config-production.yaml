@@ -38,7 +38,6 @@ healing:
 
 notifications:
   on_healing_failure: true
-  weekly_summary: true
   ha_service: "persistent_notification.create"
 
 logging:

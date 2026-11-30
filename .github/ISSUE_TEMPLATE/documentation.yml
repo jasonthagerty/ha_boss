@@ -38,7 +38,6 @@ body:
         - Wiki - Configuration
         - Wiki - CLI Commands
         - Wiki - Architecture
-        - Wiki - AI Features
         - Wiki - Development
         - Wiki - Troubleshooting
         - CONTRIBUTING.md
@@ -66,8 +65,6 @@ body:
       description: Explain what's wrong, missing, unclear, or could be improved
       placeholder: |
         The configuration page doesn't explain what grace_period_seconds does...
-        The installation guide is missing steps for setting up Ollama...
-        The CLI command `haboss patterns weekly-summary` isn't documented...
     validations:
       required: true
 

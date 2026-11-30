@@ -59,7 +59,6 @@ body:
       options:
         - Monitoring (WebSocket, health checks)
         - Healing (integration reload, circuit breakers)
-        - AI/Intelligence (LLM, Claude, weekly reports)
         - Automation (analysis, generation)
         - Pattern Analysis (reliability tracking)
         - CLI Commands

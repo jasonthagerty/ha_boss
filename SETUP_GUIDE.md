@@ -448,9 +448,6 @@ notifications:
   # Send notifications when auto-healing fails
   on_healing_failure: true
 
-  # Send weekly summary reports (future feature)
-  weekly_summary: true
-
   # Home Assistant notification service
   ha_service: "persistent_notification.create"
 
@@ -606,7 +603,6 @@ healing:
 
 notifications:
   on_healing_failure: true
-  weekly_summary: true
 
 logging:
   level: "INFO"
@@ -648,7 +644,6 @@ healing:
 
 notifications:
   on_healing_failure: true
-  weekly_summary: false
 
 logging:
   level: "DEBUG"            # Verbose logging

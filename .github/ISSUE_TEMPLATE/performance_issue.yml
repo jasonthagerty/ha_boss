@@ -18,7 +18,6 @@ body:
         - High memory usage
         - Slow startup time
         - Slow command response
-        - LLM/AI timeout or slow response
         - Database query performance
         - WebSocket lag or delays
         - Integration reload timeouts
@@ -34,7 +33,6 @@ body:
       description: Describe the performance issue in detail
       placeholder: |
         HA Boss uses 80% CPU constantly...
-        Weekly summary takes 5 minutes to generate...
     validations:
       required: true
 
@@ -99,23 +97,6 @@ body:
             - "binary_sensor.*"
           grace_period_seconds: 300
 
-        intelligence:
-          ollama_enabled: true
-          claude_enabled: true
-
-  - type: textarea
-    id: ai-config
-    attributes:
-      label: AI/LLM Configuration (if applicable)
-      description: If the issue involves AI features, provide LLM configuration
-      render: yaml
-      placeholder: |
-        intelligence:
-          ollama_enabled: true
-          ollama_url: http://localhost:11434
-          ollama_model: llama3.1:8b
-          ollama_timeout_seconds: 60
-
   - type: textarea
     id: logs
     attributes:
@@ -146,7 +127,6 @@ body:
       description: Have you found any workarounds or configuration changes that help?
       placeholder: |
         Reducing monitored entities to 50 improved CPU usage...
-        Disabling AI features reduced memory by 500MB...
 
   - type: checkboxes
     id: claude-assignable

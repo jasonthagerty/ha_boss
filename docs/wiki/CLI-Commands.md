@@ -18,11 +18,7 @@ Complete reference guide for the HA Boss command-line interface (CLI).
 - [Pattern Analysis Commands](#pattern-analysis-commands)
   - [patterns reliability](#patterns-reliability)
   - [patterns failures](#patterns-failures)
-  - [patterns weekly-summary](#patterns-weekly-summary)
   - [patterns recommendations](#patterns-recommendations)
-- [Automation Commands](#automation-commands)
-  - [automation analyze](#automation-analyze)
-  - [automation generate](#automation-generate)
 - [Testing Commands](#testing-commands)
   - [uat](#uat)
 - [Common Workflows](#common-workflows)
@@ -539,106 +535,6 @@ Summary: 2 heal failures, 10 unavailable events
 
 ---
 
-### patterns weekly-summary
-
-Generate and display weekly summary report.
-
-**Description:**
-
-Analyzes the past week of integration health data and generates a comprehensive summary with AI-powered insights and recommendations.
-
-**Includes:**
-- Overall success rate and healing statistics
-- Top performing integrations
-- Integrations needing attention
-- Trends compared to previous week
-- AI-powered analysis and recommendations (if enabled)
-
-**Syntax:**
-```bash
-haboss patterns weekly-summary [OPTIONS]
-```
-
-**Options:**
-| Option | Short | Default | Description |
-|--------|-------|---------|-------------|
-| `--config` | `-c` | Auto-detect | Path to configuration file |
-| `--no-notify` | | `false` | Skip sending notification to Home Assistant |
-| `--no-ai` | | `false` | Skip AI-generated analysis |
-
-**Examples:**
-```bash
-# Generate full weekly summary with AI
-haboss patterns weekly-summary
-
-# Generate summary without HA notification
-haboss patterns weekly-summary --no-notify
-
-# Generate basic summary without AI analysis
-haboss patterns weekly-summary --no-ai
-
-# Just the summary, no AI or notifications
-haboss patterns weekly-summary --no-notify --no-ai
-```
-
-**Output Example:**
-```
-Weekly Summary Report
-AI-Powered Health Analysis
-
-Initializing AI...
-Generating weekly summary...
-
-╭─────────────────────── Weekly Summary ───────────────────────╮
-│                                                               │
-│ 📊 HA Boss Weekly Summary - December 12-18, 2024            │
-│                                                               │
-│ Overall Health: Good                                          │
-│                                                               │
-│ 🎯 Top Performers:                                           │
-│   • hue: 100% success (12 heals)                             │
-│   • tasmota: 95% success (20 heals)                          │
-│                                                               │
-│ ⚠️  Needs Attention:                                         │
-│   • mqtt: 67% success (increased failures this week)         │
-│   • esphome: 50% success (network connectivity issues)       │
-│                                                               │
-│ 🤖 AI Recommendations:                                       │
-│   The MQTT integration shows degraded performance compared   │
-│   to last week. Consider checking broker stability and       │
-│   network connectivity. ESPHome devices may benefit from     │
-│   firmware updates.                                          │
-│                                                               │
-╰───────────────────────────────────────────────────────────────╯
-
-Statistics
-┌──────────────────────┬────────┐
-│ Integrations Monitored│    8   │
-│ Healing Attempts     │   45   │
-│ Successful Healings  │   38   │
-│ Failed Healings      │    7   │
-│ Success Rate         │ 84.4%  │
-│ vs Last Week         │ +2.1%  │
-└──────────────────────┴────────┘
-
-✓ Notification sent to Home Assistant
-✓ Weekly summary generated successfully
-```
-
-**AI Analysis:**
-
-When AI is enabled (default), the summary includes:
-- Pattern identification (degrading vs improving trends)
-- Root cause suggestions
-- Specific actionable recommendations
-- Comparative analysis vs previous week
-
-**Notifications:**
-
-By default, sends a persistent notification to Home Assistant with the summary. Use `--no-notify` to skip this.
-
----
-
 ### patterns recommendations
 
 Get actionable recommendations for a specific integration.
@@ -703,284 +599,6 @@ Recommendations are color-coded by severity:
 - **Yellow (WARNING)**: Should be addressed soon
 - **Green (✓)**: Informational or confirmation of good state
 - **Cyan (Default)**: General suggestions
-
----
-
-## Automation Commands
-
-### automation analyze
-
-Analyze Home Assistant automations for optimization opportunities.
-
-**Description:**
-
-Examines your Home Assistant automations and provides suggestions for improvements, including AI-powered recommendations.
-
-**Provides:**
-- Structure overview (triggers, conditions, actions)
-- Static analysis for common anti-patterns
-- AI-powered optimization suggestions (if enabled)
-- Actionable recommendations
-
-**Syntax:**
-```bash
-haboss automation analyze [AUTOMATION_ID] [OPTIONS]
-```
-
-**Arguments:**
-| Argument | Required | Description |
-|----------|----------|-------------|
-| `AUTOMATION_ID` | Optional | Automation ID (e.g., `bedroom_lights` or `automation.bedroom_lights`) |
-
-**Options:**
-| Option | Short | Default | Description |
-|--------|-------|---------|-------------|
-| `--all` | `-a` | `false` | Analyze all automations |
-| `--no-ai` | | `false` | Skip AI-powered analysis |
-| `--config` | `-c` | Auto-detect | Path to configuration file |
-
-**Examples:**
-```bash
-# Analyze specific automation
-haboss automation analyze bedroom_lights
-
-# Analyze with full entity ID
-haboss automation analyze automation.morning_routine
-
-# Analyze all automations
-haboss automation analyze --all
-
-# Analyze without AI (faster)
-haboss automation analyze bedroom_lights --no-ai
-
-# Analyze all without AI
-haboss automation analyze --all --no-ai
-```
-
-**Output Example (Single Automation):**
-```
-Automation Analyzer
-Optimization Suggestions
-
-Analyzing bedroom_lights...
-
-Automation: Bedroom Light Automation
-Entity ID: automation.bedroom_lights
-
-State: on | Triggers: 2 | Conditions: 1 | Actions: 3
-
-Analysis:
-⚠ Multiple triggers with similar conditions
-   Consider consolidating to reduce complexity
-
-✓ Well-structured action sequence
-   Actions are properly organized and readable
-
-AI Suggestions:
-╭────────────────────────────────────────────────────────────╮
-│ This automation could be simplified by combining the motion│
-│ and time-based triggers into a single trigger with a       │
-│ condition. This would reduce redundancy and make the       │
-│ automation easier to maintain. Also consider adding a      │
-│ 5-minute cooldown to prevent rapid on/off cycling.        │
-╰────────────────────────────────────────────────────────────╯
-```
-
-**Output Example (All Automations):**
-```
-Automation Analyzer
-Optimization Suggestions
-
-Analyzing automations...
-
-Found 8 automations
-
-Automation Analysis Summary
-┌───────────────────────────┬───────┬─────┬────────┬────────┐
-│ Automation                │ State │ T/C/A│ Issues │ Status │
-├───────────────────────────┼───────┼─────┼────────┼────────┤
-│ Morning Routine           │  on   │ 1/2/4│   0    │ Good   │
-│ Bedroom Lights            │  on   │ 2/1/3│   2    │ Review │
-│ Security Alert            │  on   │ 3/0/2│   1    │ Review │
-│ Garage Door Reminder      │  on   │ 1/1/1│   3    │ Needs Fix│
-└───────────────────────────┴───────┴─────┴────────┴────────┘
-
-Summary: 5 good, 2 need review, 1 needs fix
-
-Automations Needing Attention (3):
-
-────────────────────────────────────────────────────────────
-
-Bedroom Lights (automation.bedroom_lights)
-State: on | Triggers: 2 | Conditions: 1 | Actions: 3
-⚠ Multiple triggers with similar conditions
-⚠ Missing error handling in service calls
-
-[... details for other automations with issues ...]
-```
-
-**Analysis Categories:**
-
-- **Errors (Red ✗)**: Serious issues that may cause automation failures
-- **Warnings (Yellow ⚠)**: Potential problems or anti-patterns
-- **Info (Green ✓)**: Positive findings or confirmations
-
-**Common Suggestions:**
-
-- Consolidate redundant triggers
-- Add error handling for service calls
-- Simplify complex condition logic
-- Add timeout safeguards
-- Improve automation naming
-- Document complex logic
-
----
-
-### automation generate
-
-Generate Home Assistant automation from natural language.
-
-**Description:**
-
-Uses Claude API to translate your natural language description into a valid Home Assistant automation YAML. By default, generates a preview for review. Use `--create` to create the automation directly in Home Assistant. Requires Claude API to be configured.
-
-**Syntax:**
-```bash
-haboss automation generate PROMPT [OPTIONS]
-```
-
-**Arguments:**
-| Argument | Required | Description |
-|----------|----------|-------------|
-| `PROMPT` | Yes | Natural language description of the automation |
-
-**Options:**
-| Option | Short | Default | Description |
-|--------|-------|---------|-------------|
-| `--mode` | `-m` | `single` | Automation mode (single/restart/queued/parallel) |
-| `--create` | | `false` | Create automation in Home Assistant (default: preview only) |
-| `--config` | `-c` | Auto-detect | Path to configuration file |
-
-**Automation Modes:**
-- **single**: Only one instance runs at a time (default)
-- **restart**: Restart automation if triggered while running
-- **queued**: Queue triggers and run sequentially
-- **parallel**: Multiple instances can run simultaneously
-
-**Workflow:**
-1. **Preview First (Recommended)**: Run without `--create` to review the generated YAML
-2. **Review & Validate**: Check the automation logic, entities, and conditions
-3. **Create**: Run again with `--create` flag to create in Home Assistant
-4. **Test**: Test the automation in Home Assistant UI
-
-**Examples:**
-```bash
-# Preview automation (default - recommended first step)
-haboss automation generate "Turn on lights when motion detected after sunset"
-
-# Create automation directly in Home Assistant
-haboss automation generate "Turn on lights when motion detected after sunset" --create
-
-# Preview with specific mode
-haboss automation generate "Send notification if garage door open > 10 minutes" --mode restart
-
-# Create complex automation
-haboss automation generate "When I arrive home between 5-8pm, turn on living room lights to 50% and play welcome announcement" --create
-
-# Typical workflow: preview then create
-haboss automation generate "Turn off all lights at 11pm"  # Review output
-haboss automation generate "Turn off all lights at 11pm" --create  # Create if looks good
-```
-
-**Output Example:**
-```
-Automation Generator
-AI-Powered Automation Creation
-
-Initializing Claude API...
-Generating automation with Claude API...
-
-╭─────────────────────── Generated Automation ───────────────────╮
-│                                                                 │
-│ alias: Motion Activated Evening Lights                         │
-│ description: Turn on lights when motion detected after sunset  │
-│ mode: single                                                    │
-│                                                                 │
-│ trigger:                                                        │
-│   - platform: state                                            │
-│     entity_id: binary_sensor.motion_detector                   │
-│     to: 'on'                                                   │
-│                                                                 │
-│ condition:                                                      │
-│   - condition: sun                                             │
-│     after: sunset                                              │
-│     after_offset: "-00:30:00"                                  │
-│                                                                 │
-│ action:                                                         │
-│   - service: light.turn_on                                     │
-│     target:                                                     │
-│       entity_id: light.living_room                             │
-│     data:                                                       │
-│       brightness_pct: 75                                       │
-│       transition: 2                                            │
-│                                                                 │
-╰─────────────────────────────────────────────────────────────────╯
-
-(Preview only - use --create to create in Home Assistant)
-
-To create this automation:
-  Run again with: --create
-
-Or create manually:
-1. Go to Home Assistant → Configuration → Automations
-2. Click '+ Add Automation' → '...' menu → 'Edit in YAML'
-3. Copy and paste the YAML above
-4. Save the automation
-```
-
-**Output Example (with --create):**
-```
-Creating automation in Home Assistant...
-
-✓ Automation created successfully!
-  ID: 1734670542123
-  Alias: Motion Activated Evening Lights
-
-View in Home Assistant: Configuration → Automations → Motion Activated Evening Lights
-```
-
-**Requirements:**
-
-- Claude API must be configured in `config.yaml`:
-  ```yaml
-  intelligence:
-    claude_enabled: true
-    claude_api_key: your_api_key_here
-  ```
-
-**Best Practices for Prompts:**
-
-- Be specific about triggers (motion, time, state change, etc.)
-- Specify conditions clearly (after sunset, when home, etc.)
-- Detail the desired actions
-- Mention any delays or transitions
-- Include safety conditions if needed
-
-**Examples of Good Prompts:**
-
-```bash
-# Specific and detailed
-"When bedroom motion sensor detects motion between 6am-8am on weekdays, gradually turn on bedroom lights to 30% over 60 seconds"
-
-# With safety conditions
-"If washing machine has been running for more than 3 hours, send critical notification and turn on alert light"
-
-# Time-based with conditions
-"Every night at 10:30pm, if anyone is home, lock all doors and turn off all lights except bedroom lamp"
-
-# Complex multi-action
-"When front door unlocks and it's after sunset, turn on entry lights, unlock inner door, and announce 'Welcome home' on speakers"
-```
 
 ---
 
@@ -1068,7 +686,7 @@ Failed Tests (2):
 • test_cli_heal_invalid_entity - Heal command error handling
   Issue #142 created: https://github.com/user/repo/issues/142
 
-• test_api_automation_generate_no_claude - API returns 503 when Claude unavailable
+• test_api_entities_unknown_id - API returns 404 for unknown entity
   Issue #143 created: https://github.com/user/repo/issues/143
 
 ✓ Test report saved: UAT_TEST_REPORT.md
@@ -1155,13 +773,10 @@ haboss status
 # 2. Review reliability reports
 haboss patterns reliability --days 7
 
-# 3. Generate weekly summary
-haboss patterns weekly-summary
-
-# 4. Check for failures
+# 3. Check for failures
 haboss patterns failures --days 7
 
-# 5. Clean up old data (optional, monthly)
+# 4. Clean up old data (optional, monthly)
 haboss db cleanup --days 30 --dry-run
 haboss db cleanup --days 30  # After reviewing
 ```
@@ -1187,25 +802,6 @@ haboss heal sensor.problematic_sensor
 haboss status --verbose
 ```
 
-### Automation Optimization
-
-Workflow for improving Home Assistant automations:
-
-```bash
-# 1. Analyze all automations
-haboss automation analyze --all
-
-# 2. Deep dive on specific automation
-haboss automation analyze bedroom_lights
-
-# 3. Generate improved version (if needed)
-haboss automation generate "Improved version of bedroom lights: ..."  # Preview first
-haboss automation generate "Improved version of bedroom lights: ..." --create  # Then create
-
-# 4. Re-analyze after changes
-haboss automation analyze bedroom_lights --no-ai  # Quick check
-```
-
 ### CI/CD Integration
 
 Useful for automated workflows and monitoring:
@@ -1213,9 +809,6 @@ Useful for automated workflows and monitoring:
 ```bash
 # Validation in CI pipeline
 haboss config validate --config /path/to/config.yaml || exit 1
-
-# Generate weekly reports (scheduled job)
-haboss patterns weekly-summary --no-notify > weekly_report.txt
 
 # Export reliability metrics
 haboss patterns reliability --days 7 > reliability_metrics.txt
@@ -1295,17 +888,6 @@ haboss config validate
 # Common: missing required field, wrong type, invalid URL
 ```
 
-**Problem**: Claude API not working
-```bash
-# Verify API key is set
-grep claude_api_key config/config.yaml
-
-# Test with a simple command (preview mode - default)
-haboss automation generate "turn on lights"
-
-# Check API key has correct permissions
-```
-
 ---
 
 ## Exit Codes
@@ -1363,14 +945,12 @@ haboss start --foreground
 
 ### Performance
 
-- Use `--no-ai` flag for faster analysis when AI insights aren't needed
 - Limit query periods with `--days` to reduce database load
 - Use `--dry-run` before destructive operations
 - Run `db cleanup` monthly to maintain performance
 
 ### Automation
 
-- Schedule `weekly-summary` with cron for automatic reports
 - Use `--no-notify` in scripts to prevent spam
 - Combine commands with shell scripting for complex workflows
 - Export reliability data for external monitoring systems
