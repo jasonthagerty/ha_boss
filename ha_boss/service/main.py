@@ -3,9 +3,10 @@
 import asyncio
 import logging
 import signal
+from collections.abc import Awaitable, Callable, Coroutine
 from datetime import UTC, datetime
 from functools import partial
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ha_boss.core.config import Config
 from ha_boss.core.database import Database
@@ -20,7 +21,17 @@ from ha_boss.monitoring.state_tracker import EntityState, StateTracker
 from ha_boss.monitoring.websocket_client import WebSocketClient
 from ha_boss.notifications.manager import NotificationManager
 
+if TYPE_CHECKING:
+    from ha_boss.core.ha_client import HomeAssistantClient
+    from ha_boss.discovery.entity_discovery import EntityDiscoveryService
+    from ha_boss.discovery.integration_classifier import IntegrationClassifier
+    from ha_boss.monitoring.action_verifier import ActionVerifier
+    from ha_boss.monitoring.deep_selftest import DeepSelfTest
+    from ha_boss.monitoring.out_of_scope_audit import OutOfScopeAuditor
+
 logger = logging.getLogger(__name__)
+
+_ONE_DAY = 86400.0
 
 
 class ServiceState:
@@ -57,18 +68,18 @@ class HABossService:
         self.database: Database | None = None
 
         # Per-instance components (keyed by instance_id)
-        self.ha_clients: dict[str, Any] = {}
+        self.ha_clients: dict[str, HomeAssistantClient] = {}
         self.websocket_clients: dict[str, WebSocketClient] = {}
         self.state_trackers: dict[str, StateTracker] = {}
         self.health_monitors: dict[str, HealthMonitor] = {}
         self.integration_discoveries: dict[str, IntegrationDiscovery] = {}
-        self.entity_discoveries: dict[str, Any] = {}  # EntityDiscoveryService
-        self.integration_classifiers: dict[str, Any] = {}  # IntegrationClassifier (cloud detect)
+        self.entity_discoveries: dict[str, EntityDiscoveryService | None] = {}
+        self.integration_classifiers: dict[str, IntegrationClassifier | None] = {}
         self.notification_managers: dict[str, NotificationManager] = {}
         self.escalation_managers: dict[str, NotificationEscalator] = {}
-        self.out_of_scope_auditors: dict[str, Any] = {}  # OutOfScopeAuditor
-        self.action_verifiers: dict[str, Any] = {}  # ActionVerifier
-        self.deep_selftests: dict[str, Any] = {}  # DeepSelfTest
+        self.out_of_scope_auditors: dict[str, OutOfScopeAuditor] = {}
+        self.action_verifiers: dict[str, ActionVerifier] = {}
+        self.deep_selftests: dict[str, DeepSelfTest] = {}
 
         # Background tasks
         self._tasks: list[asyncio.Task[None]] = []
@@ -77,9 +88,6 @@ class HABossService:
         # Statistics (per instance)
         self.start_time: datetime | None = None
         self.health_checks_performed: dict[str, int] = {}
-        self.healings_attempted: dict[str, int] = {}
-        self.healings_succeeded: dict[str, int] = {}
-        self.healings_failed: dict[str, int] = {}
 
         # WebSocket broadcast throttling (per instance, per entity)
         # Key: f"{instance_id}:{entity_id}", Value: last broadcast timestamp
@@ -99,32 +107,32 @@ class HABossService:
 
     # Backward compatibility properties for single-instance access
     @property
-    def ha_client(self) -> Any:
+    def ha_client(self) -> "HomeAssistantClient | None":
         """Get the default HA client for backward compatibility."""
         return self.ha_clients.get(self._get_default_instance_id())
 
     @property
-    def websocket_client(self) -> Any:
+    def websocket_client(self) -> WebSocketClient | None:
         """Get the default WebSocket client for backward compatibility."""
         return self.websocket_clients.get(self._get_default_instance_id())
 
     @property
-    def state_tracker(self) -> Any:
+    def state_tracker(self) -> StateTracker | None:
         """Get the default state tracker for backward compatibility."""
         return self.state_trackers.get(self._get_default_instance_id())
 
     @property
-    def health_monitor(self) -> Any:
+    def health_monitor(self) -> HealthMonitor | None:
         """Get the default health monitor for backward compatibility."""
         return self.health_monitors.get(self._get_default_instance_id())
 
     @property
-    def integration_discovery(self) -> Any:
+    def integration_discovery(self) -> IntegrationDiscovery | None:
         """Get the default integration discovery for backward compatibility."""
         return self.integration_discoveries.get(self._get_default_instance_id())
 
     @property
-    def entity_discovery(self) -> Any:
+    def entity_discovery(self) -> "EntityDiscoveryService | None":
         """Get the default entity discovery for backward compatibility."""
         return self.entity_discoveries.get(self._get_default_instance_id())
 
@@ -148,9 +156,6 @@ class HABossService:
 
         # Initialize statistics for this instance
         self.health_checks_performed[instance_id] = 0
-        self.healings_attempted[instance_id] = 0
-        self.healings_succeeded[instance_id] = 0
-        self.healings_failed[instance_id] = 0
 
         # 1. Create Home Assistant client
         logger.info(f"[{instance_id}] Connecting to Home Assistant at {url}...")
@@ -209,14 +214,15 @@ class HABossService:
                 from ha_boss.discovery.entity_discovery import EntityDiscoveryService
 
                 logger.info(f"[{instance_id}] Initializing entity discovery...")
-                self.entity_discoveries[instance_id] = EntityDiscoveryService(
+                entity_discovery = EntityDiscoveryService(
                     ha_client=self.ha_clients[instance_id],
                     database=self.database,
                     config=self.config,
                 )
+                self.entity_discoveries[instance_id] = entity_discovery
 
                 # Run initial discovery
-                stats = await self.entity_discoveries[instance_id].discover_and_refresh(
+                stats = await entity_discovery.discover_and_refresh(
                     trigger_type="startup", trigger_source="service_init"
                 )
                 logger.info(
@@ -490,82 +496,123 @@ class HABossService:
             await self._cleanup()
             raise
 
+    def _spawn(self, coro: Coroutine[Any, Any, None], name: str) -> None:
+        """Start a named background task and track it for shutdown.
+
+        Args:
+            coro: Coroutine to run
+            name: Task name (shown in asyncio debug output)
+        """
+        self._tasks.append(asyncio.create_task(coro, name=name))
+
+    async def _run_periodic(
+        self,
+        name: str,
+        interval: float,
+        run_once: Callable[[], Awaitable[bool | None]],
+        *,
+        run_first: bool = False,
+    ) -> None:
+        """Run ``run_once`` every ``interval`` seconds until shutdown.
+
+        Sleeps before each run, so the first run happens one full interval after
+        startup (startup already does the initial pass), unless ``run_first`` is
+        set. Shutdown is checked after every sleep. An exception is logged and the
+        loop carries on after the next sleep, so a persistent failure never turns
+        into a tight retry loop. ``run_once`` returns False to stop the loop
+        (e.g. when the component it drives is gone).
+
+        Args:
+            name: Loop name for error logs, prefixed with ``[instance_id]`` where
+                there is one (logged as "<name> failed: <error>")
+            interval: Seconds between runs
+            run_once: One iteration of work
+            run_first: Run once immediately, before the first sleep
+        """
+        skip_sleep = run_first
+        while not self._shutdown_event.is_set():
+            if not skip_sleep:
+                try:
+                    await asyncio.sleep(interval)
+                except asyncio.CancelledError:
+                    return
+                if self._shutdown_event.is_set():
+                    return
+            skip_sleep = False
+
+            try:
+                if await run_once() is False:
+                    return
+            except asyncio.CancelledError:
+                return
+            except Exception as e:
+                logger.error(f"{name} failed: {e}", exc_info=True)
+
     def _start_background_tasks(self) -> None:
         """Start all background tasks for all instances."""
-        # Start tasks for each instance
-        # Note: WebSocket is already started in _initialize_instance() via start()
-        # which creates its own internal listening loop - no need to start again here
+        # Note: WebSocket is already started in _initialize_instance() via start(),
+        # which creates its own listening loop. HealthMonitor likewise runs its own
+        # loop per instance.
+        refresh_interval = self.config.monitoring.auto_discovery.refresh_interval_seconds
+        audit_cfg = self.config.monitoring.out_of_scope_audit
+
         for instance_id in self.websocket_clients:
-            # Periodic REST snapshot validation (every 5 minutes)
-            task = asyncio.create_task(self._periodic_snapshot_validation(instance_id))
-            task.set_name(f"periodic_snapshot_validation_{instance_id}")
-            self._tasks.append(task)
+            self._spawn(
+                self._periodic_snapshot_validation(instance_id),
+                f"periodic_snapshot_validation_{instance_id}",
+            )
 
-            # Periodic entity discovery refresh (if enabled and interval > 0)
             entity_discovery = self.entity_discoveries.get(instance_id)
+            if entity_discovery and refresh_interval > 0:
+                self._spawn(
+                    entity_discovery.start_periodic_refresh(refresh_interval),
+                    f"periodic_discovery_refresh_{instance_id}",
+                )
+
             if (
-                entity_discovery
-                and self.config.monitoring.auto_discovery.refresh_interval_seconds > 0
+                instance_id in self.out_of_scope_auditors
+                and audit_cfg.enabled
+                and audit_cfg.interval_seconds > 0
             ):
-                task = asyncio.create_task(
-                    entity_discovery.start_periodic_refresh(
-                        self.config.monitoring.auto_discovery.refresh_interval_seconds
-                    )
+                self._spawn(
+                    self._periodic_out_of_scope_audit(instance_id),
+                    f"periodic_out_of_scope_audit_{instance_id}",
                 )
-                task.set_name(f"periodic_discovery_refresh_{instance_id}")
-                self._tasks.append(task)
 
-            # Periodic out-of-scope audit (if enabled and interval > 0)
-            auditor = self.out_of_scope_auditors.get(instance_id)
-            audit_cfg = self.config.monitoring.out_of_scope_audit
-            if auditor and audit_cfg.enabled and audit_cfg.interval_seconds > 0:
-                task = asyncio.create_task(self._periodic_out_of_scope_audit(instance_id))
-                task.set_name(f"periodic_out_of_scope_audit_{instance_id}")
-                self._tasks.append(task)
-
-            # Periodic integration classifier refresh (same cadence as entity discovery)
-            classifier = self.integration_classifiers.get(instance_id)
-            refresh_interval = self.config.monitoring.auto_discovery.refresh_interval_seconds
-            if classifier is not None and refresh_interval > 0:
-                task = asyncio.create_task(
-                    self._periodic_classifier_refresh(instance_id, refresh_interval)
+            # Same cadence as entity discovery
+            if self.integration_classifiers.get(instance_id) is not None and refresh_interval > 0:
+                self._spawn(
+                    self._periodic_classifier_refresh(instance_id, refresh_interval),
+                    f"periodic_classifier_refresh_{instance_id}",
                 )
-                task.set_name(f"periodic_classifier_refresh_{instance_id}")
-                self._tasks.append(task)
 
-            # WebSocket event-stream staleness watchdog (if enabled)
             if self.config.websocket.event_staleness_seconds > 0:
-                task = asyncio.create_task(self._periodic_websocket_watchdog(instance_id))
-                task.set_name(f"periodic_websocket_watchdog_{instance_id}")
-                self._tasks.append(task)
+                self._spawn(
+                    self._periodic_websocket_watchdog(instance_id),
+                    f"periodic_websocket_watchdog_{instance_id}",
+                )
 
-            # Dead-man's-switch heartbeat (if enabled)
             if self.config.heartbeat.enabled:
-                task = asyncio.create_task(self._periodic_heartbeat(instance_id))
-                task.set_name(f"periodic_heartbeat_{instance_id}")
-                self._tasks.append(task)
+                self._spawn(
+                    self._periodic_heartbeat(instance_id), f"periodic_heartbeat_{instance_id}"
+                )
 
             # REST-based HA version poll (self-test trigger independent of the WebSocket)
-            if instance_id in self.deep_selftests and (
-                self.config.self_test.version_poll_interval_seconds > 0
+            if (
+                instance_id in self.deep_selftests
+                and self.config.self_test.version_poll_interval_seconds > 0
             ):
-                task = asyncio.create_task(self._periodic_version_poll(instance_id))
-                task.set_name(f"periodic_version_poll_{instance_id}")
-                self._tasks.append(task)
+                self._spawn(
+                    self._periodic_version_poll(instance_id),
+                    f"periodic_version_poll_{instance_id}",
+                )
 
-            # Daily re-run of the notification-pipeline self-check
-            task = asyncio.create_task(self._periodic_self_check(instance_id))
-            task.set_name(f"periodic_self_check_{instance_id}")
-            self._tasks.append(task)
+            self._spawn(
+                self._periodic_self_check(instance_id), f"periodic_self_check_{instance_id}"
+            )
 
-        # Periodic DB cleanup (once per day, enforces retention_days)
         if self.config.database.retention_days > 0:
-            task = asyncio.create_task(self._periodic_db_cleanup())
-            task.set_name("periodic_db_cleanup")
-            self._tasks.append(task)
-
-        # Note: HealthMonitor runs its own internal monitoring loop (per instance)
-        # No need for separate periodic health check task here
+            self._spawn(self._periodic_db_cleanup(), "periodic_db_cleanup")
 
         logger.info(
             f"Started {len(self._tasks)} background tasks for {len(self.websocket_clients)} instance(s)"
@@ -574,133 +621,97 @@ class HABossService:
     async def _periodic_snapshot_validation(self, instance_id: str) -> None:
         """Periodically validate state tracker cache against REST API snapshot.
 
+        Runs immediately, then every ``monitoring.snapshot_interval_seconds``.
+
         Args:
             instance_id: Home Assistant instance identifier
         """
-        interval = self.config.monitoring.snapshot_interval_seconds
 
-        while not self._shutdown_event.is_set():
-            try:
-                ha_client = self.ha_clients.get(instance_id)
-                state_tracker = self.state_trackers.get(instance_id)
+        async def run_once() -> None:
+            ha_client = self.ha_clients.get(instance_id)
+            state_tracker = self.state_trackers.get(instance_id)
+            if not (ha_client and state_tracker):
+                return
 
-                if ha_client and state_tracker:
-                    logger.debug(f"[{instance_id}] Fetching REST API snapshot for validation...")
-                    states = await ha_client.get_states()
+            logger.debug(f"[{instance_id}] Fetching REST API snapshot for validation...")
+            states = await ha_client.get_states()
+            for state_data in states:
+                if state_data.get("entity_id"):
+                    await state_tracker.update_state(state_data)
+            logger.debug(f"[{instance_id}] Validated {len(states)} entities via REST snapshot")
 
-                    # Update state tracker with fresh data
-                    for state_data in states:
-                        entity_id = state_data.get("entity_id")
-                        if entity_id:
-                            await state_tracker.update_state(state_data)
-
-                    logger.debug(
-                        f"[{instance_id}] Validated {len(states)} entities via REST snapshot"
-                    )
-
-                await asyncio.sleep(interval)
-
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                logger.error(
-                    f"[{instance_id}] Error in periodic snapshot validation: {e}", exc_info=True
-                )
+        await self._run_periodic(
+            f"[{instance_id}] periodic snapshot validation",
+            self.config.monitoring.snapshot_interval_seconds,
+            run_once,
+            run_first=True,
+        )
 
     async def _periodic_out_of_scope_audit(self, instance_id: str) -> None:
         """Periodically run the out-of-scope entity audit.
 
-        Sleeps for the configured interval between runs so the first run
-        happens after one full interval (startup is already busy).
-
         Args:
             instance_id: Home Assistant instance identifier
         """
-        interval = self.config.monitoring.out_of_scope_audit.interval_seconds
 
-        while not self._shutdown_event.is_set():
-            try:
-                await asyncio.sleep(interval)
-            except asyncio.CancelledError:
-                break
-
+        async def run_once() -> bool | None:
             auditor = self.out_of_scope_auditors.get(instance_id)
             if auditor is None:
-                break
+                return False
+            stats = await auditor.run_audit()
+            logger.info(
+                f"[{instance_id}] Out-of-scope audit: "
+                f"{stats.get('new_count', 0)} new, "
+                f"{stats.get('chronic_count', 0)} chronic, "
+                f"{stats.get('recovered_count', 0)} recovered"
+            )
+            return None
 
-            try:
-                stats = await auditor.run_audit()
-                logger.info(
-                    f"[{instance_id}] Out-of-scope audit: "
-                    f"{stats.get('new_count', 0)} new, "
-                    f"{stats.get('chronic_count', 0)} chronic, "
-                    f"{stats.get('recovered_count', 0)} recovered"
-                )
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                logger.error(f"[{instance_id}] Error in out-of-scope audit: {e}", exc_info=True)
+        await self._run_periodic(
+            f"[{instance_id}] out-of-scope audit",
+            self.config.monitoring.out_of_scope_audit.interval_seconds,
+            run_once,
+        )
 
     async def _periodic_classifier_refresh(self, instance_id: str, interval: float) -> None:
         """Periodically re-classify entities so newly-added cloud integrations are detected.
-
-        Sleeps first so the first run happens after one full interval — startup
-        already runs a full classification pass.
 
         Args:
             instance_id: Home Assistant instance identifier
             interval: Seconds between refreshes
         """
-        while not self._shutdown_event.is_set():
-            try:
-                await asyncio.sleep(interval)
-            except asyncio.CancelledError:
-                break
 
+        async def run_once() -> bool | None:
             classifier = self.integration_classifiers.get(instance_id)
             if classifier is None:
-                break
+                return False
+            await classifier.refresh()
+            logger.debug(f"[{instance_id}] Integration classifier refreshed")
+            return None
 
-            try:
-                await classifier.refresh()
-                logger.debug(f"[{instance_id}] Integration classifier refreshed")
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                logger.error(f"[{instance_id}] Error refreshing integration classifier: {e}")
+        await self._run_periodic(
+            f"[{instance_id}] integration classifier refresh", interval, run_once
+        )
 
     async def _periodic_db_cleanup(self) -> None:
-        """Purge health-event records older than database.retention_days once per day.
+        """Purge health-event records older than database.retention_days once per day."""
 
-        Sleeps first so startup is not burdened; cleanup is not time-critical.
-        """
-        _ONE_DAY = 86400
-
-        while not self._shutdown_event.is_set():
-            try:
-                await asyncio.sleep(_ONE_DAY)
-            except asyncio.CancelledError:
-                break
-
-            if self.database is None or self._shutdown_event.is_set():
-                break
-
-            try:
-                result = await self.database.cleanup_old_records(
-                    self.config.database.retention_days
+        async def run_once() -> bool | None:
+            if self.database is None:
+                return False
+            retention_days = self.config.database.retention_days
+            result = await self.database.cleanup_old_records(retention_days)
+            deleted = sum(result.values())
+            if deleted:
+                logger.info(
+                    f"DB cleanup: removed {deleted} records older than "
+                    f"{retention_days}d ({result})"
                 )
-                deleted = sum(result.values())
-                if deleted:
-                    logger.info(
-                        f"DB cleanup: removed {deleted} records older than "
-                        f"{self.config.database.retention_days}d ({result})"
-                    )
-                else:
-                    logger.debug("DB cleanup: no records to prune")
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                logger.error(f"Error during DB cleanup: {e}", exc_info=True)
+            else:
+                logger.debug("DB cleanup: no records to prune")
+            return None
+
+        await self._run_periodic("DB cleanup", _ONE_DAY, run_once)
 
     def _websocket_stream_is_live(self, instance_id: str) -> bool:
         """Whether the instance's WebSocket is connected *and* delivering messages.
@@ -744,46 +755,35 @@ class HABossService:
         # Check often enough to detect staleness promptly without busy-looping.
         check_interval = max(30, threshold // 5)
 
-        while not self._shutdown_event.is_set():
-            try:
-                await asyncio.sleep(check_interval)
-            except asyncio.CancelledError:
-                break
+        async def run_once() -> None:
+            ws_client = self.websocket_clients.get(instance_id)
+            if ws_client is None:
+                return
 
-            if self._shutdown_event.is_set():
-                break
+            silent_for = ws_client.seconds_since_last_message()
+            if silent_for is None or silent_for < threshold:
+                return
 
-            try:
-                ws_client = self.websocket_clients.get(instance_id)
-                if ws_client is None:
-                    continue
-
+            # Nothing for a while. A genuinely quiet instance answers a ping;
+            # a dead stream does not.
+            logger.info(
+                f"[{instance_id}] No WebSocket message for {silent_for:.0f}s; "
+                f"probing the event stream"
+            )
+            if await ws_client.send_ping():
+                await asyncio.sleep(probe_timeout)
                 silent_for = ws_client.seconds_since_last_message()
-                if silent_for is None or silent_for < threshold:
-                    continue
+                if silent_for is not None and silent_for < threshold:
+                    return
 
-                # Nothing for a while. A genuinely quiet instance answers a ping;
-                # a dead stream does not.
-                logger.info(
-                    f"[{instance_id}] No WebSocket message for {silent_for:.0f}s; "
-                    f"probing the event stream"
-                )
-                if await ws_client.send_ping():
-                    await asyncio.sleep(probe_timeout)
-                    silent_for = ws_client.seconds_since_last_message()
-                    if silent_for is not None and silent_for < threshold:
-                        continue
+            logger.warning(
+                f"[{instance_id}] WebSocket event stream is stale "
+                f"(no message for {threshold}s, liveness probe unanswered); "
+                f"forcing reconnect"
+            )
+            await ws_client.force_reconnect("event stream stale")
 
-                logger.warning(
-                    f"[{instance_id}] WebSocket event stream is stale "
-                    f"(no message for {threshold}s, liveness probe unanswered); "
-                    f"forcing reconnect"
-                )
-                await ws_client.force_reconnect("event stream stale")
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                logger.error(f"[{instance_id}] Error in WebSocket watchdog: {e}", exc_info=True)
+        await self._run_periodic(f"[{instance_id}] WebSocket watchdog", check_interval, run_once)
 
     async def _periodic_version_poll(self, instance_id: str) -> None:
         """Poll the HA version over REST and self-test when it changes.
@@ -795,29 +795,19 @@ class HABossService:
         Args:
             instance_id: Home Assistant instance identifier
         """
-        interval = self.config.self_test.version_poll_interval_seconds
 
-        while not self._shutdown_event.is_set():
-            try:
-                await asyncio.sleep(interval)
-            except asyncio.CancelledError:
-                break
+        async def run_once() -> None:
+            ha_client = self.ha_clients.get(instance_id)
+            if ha_client is None:
+                return
+            ha_config = await ha_client.get_config()
+            await self._check_ha_version_change(instance_id, ha_config.get("version"))
 
-            if self._shutdown_event.is_set():
-                break
-
-            try:
-                ha_client = self.ha_clients.get(instance_id)
-                if ha_client is None:
-                    continue
-                ha_config = await ha_client.get_config()
-                await self._check_ha_version_change(instance_id, ha_config.get("version"))
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                logger.error(
-                    f"[{instance_id}] Error polling Home Assistant version: {e}", exc_info=True
-                )
+        await self._run_periodic(
+            f"[{instance_id}] Home Assistant version poll",
+            self.config.self_test.version_poll_interval_seconds,
+            run_once,
+        )
 
     async def _periodic_heartbeat(self, instance_id: str) -> None:
         """Stamp the heartbeat helper in HA so the dead-man's-switch automation
@@ -840,66 +830,48 @@ class HABossService:
 
         heartbeat = self.config.heartbeat
 
-        while not self._shutdown_event.is_set():
+        async def run_once() -> None:
+            ha_client = self.ha_clients.get(instance_id)
+            if ha_client is None:
+                return
+            if heartbeat.require_websocket and not self._websocket_stream_is_live(instance_id):
+                logger.warning(
+                    f"[{instance_id}] Withholding heartbeat: the WebSocket event "
+                    f"stream is not live, so HA Boss is not monitoring"
+                )
+                return
             try:
-                ha_client = self.ha_clients.get(instance_id)
-                if ha_client is None:
-                    pass
-                elif heartbeat.require_websocket and not self._websocket_stream_is_live(
-                    instance_id
-                ):
-                    logger.warning(
-                        f"[{instance_id}] Withholding heartbeat: the WebSocket event "
-                        f"stream is not live, so HA Boss is not monitoring"
-                    )
-                else:
-                    await send_heartbeat(ha_client, heartbeat.entity_id)
-                    logger.debug(f"[{instance_id}] Heartbeat sent to {heartbeat.entity_id}")
-            except asyncio.CancelledError:
-                break
+                await send_heartbeat(ha_client, heartbeat.entity_id)
             except Exception as e:
+                # Expected while HA is restarting; retried on the next beat.
                 logger.warning(f"[{instance_id}] Heartbeat failed: {e}")
+                return
+            logger.debug(f"[{instance_id}] Heartbeat sent to {heartbeat.entity_id}")
 
-            try:
-                await asyncio.sleep(heartbeat.interval_seconds)
-            except asyncio.CancelledError:
-                break
+        await self._run_periodic(
+            f"[{instance_id}] heartbeat", heartbeat.interval_seconds, run_once, run_first=True
+        )
 
     async def _periodic_self_check(self, instance_id: str) -> None:
         """Re-run the notification-pipeline self-check once a day.
-
-        Sleeps first: the startup self-check already ran during initialization.
 
         Args:
             instance_id: Home Assistant instance identifier
         """
         from ha_boss.monitoring.self_check import run_self_check
 
-        _ONE_DAY = 86400
+        async def run_once() -> None:
+            ha_client = self.ha_clients.get(instance_id)
+            notification_manager = self.notification_managers.get(instance_id)
+            if ha_client and notification_manager:
+                await run_self_check(
+                    config=self.config,
+                    ha_client=ha_client,
+                    notification_manager=notification_manager,
+                    instance_id=instance_id,
+                )
 
-        while not self._shutdown_event.is_set():
-            try:
-                await asyncio.sleep(_ONE_DAY)
-            except asyncio.CancelledError:
-                break
-
-            if self._shutdown_event.is_set():
-                break
-
-            try:
-                ha_client = self.ha_clients.get(instance_id)
-                notification_manager = self.notification_managers.get(instance_id)
-                if ha_client and notification_manager:
-                    await run_self_check(
-                        config=self.config,
-                        ha_client=ha_client,
-                        notification_manager=notification_manager,
-                        instance_id=instance_id,
-                    )
-            except asyncio.CancelledError:
-                break
-            except Exception as e:
-                logger.error(f"[{instance_id}] Error in periodic self-check: {e}", exc_info=True)
+        await self._run_periodic(f"[{instance_id}] periodic self-check", _ONE_DAY, run_once)
 
     async def _on_websocket_state_changed(self, instance_id: str, event: dict[str, Any]) -> None:
         """Handle state_changed events from WebSocket.
@@ -1207,38 +1179,14 @@ class HABossService:
         if self.start_time:
             uptime_seconds = (datetime.now(UTC) - self.start_time).total_seconds()
 
-        # Aggregate statistics across all instances
-        total_health_checks = sum(self.health_checks_performed.values())
-        total_healings_attempted = sum(self.healings_attempted.values())
-        total_healings_succeeded = sum(self.healings_succeeded.values())
-        total_healings_failed = sum(self.healings_failed.values())
-
-        success_rate = 0.0
-        if total_healings_attempted > 0:
-            success_rate = (total_healings_succeeded / total_healings_attempted) * 100
-
-        # Per-instance status
         instances_status = {}
         for instance_id in self.ha_clients.keys():
             websocket_client = self.websocket_clients.get(instance_id)
-            instance_healings_attempted = self.healings_attempted.get(instance_id, 0)
-            instance_healings_succeeded = self.healings_succeeded.get(instance_id, 0)
-
-            instance_success_rate = 0.0
-            if instance_healings_attempted > 0:
-                instance_success_rate = (
-                    instance_healings_succeeded / instance_healings_attempted
-                ) * 100
-
             instances_status[instance_id] = {
                 "websocket_connected": (
                     websocket_client.is_connected() if websocket_client else False
                 ),
                 "health_checks_performed": self.health_checks_performed.get(instance_id, 0),
-                "healings_attempted": instance_healings_attempted,
-                "healings_succeeded": instance_healings_succeeded,
-                "healings_failed": self.healings_failed.get(instance_id, 0),
-                "healing_success_rate": instance_success_rate,
             }
 
         return {
@@ -1246,14 +1194,9 @@ class HABossService:
             "mode": self.config.mode,
             "uptime_seconds": uptime_seconds,
             "start_time": self.start_time.isoformat() if self.start_time else None,
-            "healing_enabled": False,
             "instance_count": len(self.ha_clients),
             "instances": instances_status,
             "statistics": {
-                "health_checks_performed": total_health_checks,
-                "healings_attempted": total_healings_attempted,
-                "healings_succeeded": total_healings_succeeded,
-                "healings_failed": total_healings_failed,
-                "healing_success_rate": success_rate,
+                "health_checks_performed": sum(self.health_checks_performed.values()),
             },
         }

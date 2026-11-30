@@ -2,11 +2,13 @@
 
 Tests verify multi-instance service architecture with:
 - Per-instance component dicts (ha_clients, state_trackers, health_monitors, etc.)
-- Per-instance statistics (health_checks_performed, healings_attempted, etc.)
+- Per-instance statistics (health_checks_performed)
 - Backward-compatible properties that access default instance
 """
 
+import asyncio
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -66,9 +68,6 @@ class TestHABossServiceInitialization:
     def test_initial_statistics(self, service: HABossService) -> None:
         """Test that statistics are initialized as empty dicts."""
         assert service.health_checks_performed == {}
-        assert service.healings_attempted == {}
-        assert service.healings_succeeded == {}
-        assert service.healings_failed == {}
 
 
 class TestHABossServiceStart:
@@ -397,9 +396,6 @@ class TestHABossServiceStatus:
 
         # Set per-instance statistics
         service.health_checks_performed["default"] = 10
-        service.healings_attempted["default"] = 5
-        service.healings_succeeded["default"] = 4
-        service.healings_failed["default"] = 1
 
         status = service.get_status()
 
@@ -409,9 +405,7 @@ class TestHABossServiceStatus:
         assert status["instance_count"] == 1
         assert "default" in status["instances"]
         assert status["statistics"]["health_checks_performed"] == 10
-        assert status["statistics"]["healings_attempted"] == 5
-        assert status["statistics"]["healings_succeeded"] == 4
-        assert status["statistics"]["healing_success_rate"] == 80.0
+        assert "healing_enabled" not in status
         assert status["instances"]["default"]["websocket_connected"] is True
 
     @pytest.mark.asyncio
@@ -657,3 +651,142 @@ class TestVersionPoll:
             await service._periodic_version_poll("default")
 
         deep_selftest.check_version_change.assert_awaited_once_with("2026.7.4")
+
+
+class TestRunPeriodic:
+    """The shared periodic-loop helper behind every background task."""
+
+    @staticmethod
+    def _stop_after(service: HABossService, n: int, sleeps: list[float]) -> Any:
+        async def fake_sleep(delay: float) -> None:
+            sleeps.append(delay)
+            if len(sleeps) >= n:
+                service._shutdown_event.set()
+
+        return fake_sleep
+
+    @pytest.mark.asyncio
+    async def test_sleeps_before_first_run_by_default(self, service: HABossService) -> None:
+        events: list[str] = []
+        sleeps: list[float] = []
+
+        async def run_once() -> None:
+            events.append("run")
+
+        with patch("asyncio.sleep", new=self._stop_after(service, 2, sleeps)):
+            await service._run_periodic("test", 60, run_once)
+
+        assert sleeps == [60, 60]
+        assert events == ["run"]
+
+    @pytest.mark.asyncio
+    async def test_run_first_runs_before_sleeping(self, service: HABossService) -> None:
+        events: list[str] = []
+        sleeps: list[float] = []
+
+        async def run_once() -> None:
+            events.append("run")
+
+        with patch("asyncio.sleep", new=self._stop_after(service, 1, sleeps)):
+            await service._run_periodic("test", 60, run_once, run_first=True)
+
+        assert events == ["run"]
+        assert sleeps == [60]
+
+    @pytest.mark.asyncio
+    async def test_failure_waits_for_next_interval(self, service: HABossService) -> None:
+        """A run that raises is logged and retried only after the next sleep."""
+        calls = 0
+        sleeps: list[float] = []
+
+        async def run_once() -> None:
+            nonlocal calls
+            calls += 1
+            if calls >= 5:  # guard: never spin forever if the sleep is skipped
+                service._shutdown_event.set()
+            raise RuntimeError("boom")
+
+        with patch("asyncio.sleep", new=self._stop_after(service, 3, sleeps)):
+            await service._run_periodic("test", 60, run_once, run_first=True)
+
+        assert calls == 3
+        assert sleeps == [60, 60, 60]
+
+    @pytest.mark.asyncio
+    async def test_returning_false_stops_the_loop(self, service: HABossService) -> None:
+        sleeps: list[float] = []
+
+        async def run_once() -> bool:
+            return False
+
+        with patch("asyncio.sleep", new=self._stop_after(service, 10, sleeps)):
+            await service._run_periodic("test", 60, run_once)
+
+        assert sleeps == [60]
+        assert not service._shutdown_event.is_set()
+
+    @pytest.mark.asyncio
+    async def test_cancellation_during_sleep_ends_quietly(self, service: HABossService) -> None:
+        async def run_once() -> None:
+            raise AssertionError("must not run")
+
+        async def cancelled_sleep(_delay: float) -> None:
+            raise asyncio.CancelledError
+
+        with patch("asyncio.sleep", new=cancelled_sleep):
+            await service._run_periodic("test", 60, run_once)
+
+    @pytest.mark.asyncio
+    async def test_cancellation_during_run_ends_quietly(self, service: HABossService) -> None:
+        """E.g. the watchdog is cancelled mid-probe: the helper returns, no retry."""
+        calls = 0
+        sleeps: list[float] = []
+
+        async def run_once() -> None:
+            nonlocal calls
+            calls += 1
+            raise asyncio.CancelledError
+
+        with patch("asyncio.sleep", new=self._stop_after(service, 10, sleeps)):
+            await service._run_periodic("test", 60, run_once, run_first=True)
+
+        assert calls == 1
+        assert sleeps == []
+
+    @pytest.mark.asyncio
+    async def test_failure_is_logged_with_instance_prefix(
+        self, service: HABossService, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        sleeps: list[float] = []
+
+        async def run_once() -> None:
+            raise RuntimeError("boom")
+
+        with patch("asyncio.sleep", new=self._stop_after(service, 1, sleeps)):
+            await service._run_periodic("[default] test loop", 60, run_once, run_first=True)
+
+        assert "[default] test loop failed: boom" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_snapshot_validation_does_not_spin_when_ha_is_down(
+        self, service: HABossService
+    ) -> None:
+        """Regression: a failing get_states() used to retry with no sleep at all."""
+        service.config.monitoring.snapshot_interval_seconds = 300
+        ha_client = AsyncMock()
+
+        async def get_states_guard() -> None:
+            if ha_client.get_states.await_count >= 5:
+                service._shutdown_event.set()
+            raise ConnectionError("HA unreachable")
+
+        ha_client.get_states.side_effect = get_states_guard
+        service.ha_clients["default"] = ha_client
+        service.state_trackers["default"] = MagicMock()
+        sleeps: list[float] = []
+
+        with patch("asyncio.sleep", new=self._stop_after(service, 2, sleeps)):
+            await service._periodic_snapshot_validation("default")
+
+        assert ha_client.get_states.await_count == 2
+        assert sleeps == [300, 300]
