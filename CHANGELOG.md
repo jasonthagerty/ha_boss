@@ -11,7 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 The database and log now live under `/data` inside the container (the code default all along). `docker-compose.yml` mounts `./data:/data`, the image creates `/data`, and the example configs use `/data/ha_boss.db` and `/data/ha_boss.log`.
 
-**If your deployment uses the old template** (`./data:/app/data` with `/app/data/...` paths in `config.yaml`), change **both together**: the mount to `./data:/data` and `database.path`/`logging.file` to `/data/...`. Changing only one makes HA Boss write its database inside the container, where it is lost on recreate. Deployments already using `./data:/data` with `/data/...` paths need no change.
+**Upgrading from the old template** (`./data:/app/data` with `/app/data/...` paths in `config.yaml`): no action is required. The image ships `/app/data` as a symlink to `/data`, and Docker resolves a mount onto `/app/data` to `/data`, so every combination of old/new mount and old/new config paths writes to the mounted volume. Switching to `./data:/data` and `/data/...` paths is still recommended; the symlink is for compatibility.
+
+Images built before this change don't have the symlink: on those, update the mount and the config paths together.
 
 ### Added
 
