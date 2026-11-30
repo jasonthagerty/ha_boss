@@ -22,7 +22,6 @@ The HA Boss Dashboard is a single-page web application that provides a visual in
 
 - **Monitor** service status, health, and statistics in real-time
 - **Visualize** reliability data and failure patterns with interactive charts
-- **Manage** automations with AI-powered analysis and generation
 - **Trigger** manual healing actions on demand
 - **Analyze** integration performance and historical trends
 
@@ -550,12 +549,11 @@ The dashboard includes an instance selector dropdown in the header for multi-ins
 
 - **Health Check Card**
   - Overall health status (healthy/degraded/unhealthy)
-  - Tier-based component breakdown (22 components across 5 tiers)
+  - Tier-based component breakdown (20 components across 4 tiers)
   - Critical components: Service, HA connection, Database, Config
   - Essential components: WebSocket, State tracking, Integration discovery
   - Operational components: Health monitoring, Event recording, Notifications
   - Healing components: Healing manager, Circuit breakers
-  - Intelligence components: Ollama, Claude API (optional)
   - Color-coded indicators: Green (healthy), Yellow (degraded), Red (unhealthy)
   - Component-level details with status messages
 
@@ -624,55 +622,9 @@ The dashboard includes an instance selector dropdown in the header for multi-ins
   - Top 5 integrations shown
   - Percentage breakdown
 
-- **Weekly Summary**
-  - Configurable time range (1-30 days)
-  - Total failures and healings
-  - Success rate percentage
-  - Top failing integrations list
-  - Optional AI insights (if enabled)
-
 **Usage Tips:**
 - Check reliability table to identify problem integrations
 - Use failure timeline to spot patterns (time-based failures)
-- Enable AI insights for recommendations
-- Adjust summary time range for different perspectives
-
-### Automations Tab
-
-**Purpose:** Manage automations with AI assistance.
-
-**Features:**
-- **Automation Analyzer**
-  - Input: Automation ID
-  - Output: AI analysis and suggestions
-  - Complexity score
-  - Best practice recommendations
-
-- **Automation Generator**
-  - Input: Natural language description
-  - Output: Generated YAML automation
-  - Validation status
-  - Mode selection (single/restart/queued/parallel)
-
-**Usage Tips:**
-- **Analyzing:**
-  - Enter full automation ID (e.g., `automation.lights_on`)
-  - Review suggestions for improvements
-  - Copy suggestions to implement in HA
-
-- **Generating:**
-  - Be specific in your description
-  - Include trigger, condition, and action details
-  - Review generated YAML before using
-  - Copy YAML to Home Assistant
-
-**Example Descriptions:**
-```
-Good: "Turn on living room lights when motion is detected
-       between sunset and 11 PM, only if someone is home"
-
-Bad: "Motion lights"
-```
 
 ### Healing Tab
 

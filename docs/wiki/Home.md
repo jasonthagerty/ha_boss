@@ -17,16 +17,9 @@ Welcome to the HA Boss documentation! This wiki provides comprehensive guides fo
   - Real-time dashboard with charts, monitoring, and instance selector
   - See [REST API](REST-API) and [Dashboard](Dashboard) for complete documentation
 
-- **Automation Analysis & Tracking** - Usage-based optimization recommendations
-  - Track automation executions with trigger types, durations, and success rates
-  - Monitor service calls made by automations with response times
-  - AI-powered analysis suggests optimizations based on real usage patterns
-  - Access via CLI (`haboss automation stats`) or MCP tools
-  - See [AI Features - Automation Analysis](AI-Features#automation-analysis) for details
-
 - **Comprehensive Test Suite** - 740+ tests with robust coverage
   - Full test coverage for core monitoring and healing features
-  - Pattern analysis and AI features thoroughly tested
+  - Pattern analysis thoroughly tested
   - See [Development - Testing](Development#testing) for contribution guidelines
 
 ## 📖 Documentation Sections
@@ -38,7 +31,6 @@ Welcome to the HA Boss documentation! This wiki provides comprehensive guides fo
 
 ### Usage & Features
 - **[CLI Commands](CLI-Commands)** - Complete command-line interface reference
-- **[AI Features](AI-Features)** - LLM integration, automation analysis, and intelligent insights
 - **[Multi-Instance](Multi-Instance)** - Managing multiple Home Assistant instances
 - **[Pattern Analysis](CLI-Commands#pattern-analysis-commands)** - Reliability tracking and failure analysis
 
@@ -62,7 +54,6 @@ Welcome to the HA Boss documentation! This wiki provides comprehensive guides fo
 | Monitor multiple HA instances | [Multi-Instance Setup](Multi-Instance) |
 | Configure monitoring options | [Monitoring Configuration](Configuration#monitoring-configuration) |
 | Use the CLI commands | [CLI Reference](CLI-Commands) |
-| Set up AI features | [AI Features Setup](AI-Features) |
 | Understand the architecture | [Architecture Overview](Architecture) |
 | Contribute to the project | [Development Guide](Development) |
 | Fix connection issues | [Troubleshooting](Troubleshooting) |
@@ -83,11 +74,10 @@ Use the search bar at the top of the wiki to quickly find what you're looking fo
 
 ## 📋 Project Status
 
-HA Boss is production-ready with all three development phases complete:
+HA Boss is production-ready with all development phases complete:
 
 - ✅ **Phase 1 (MVP)** - Monitoring, auto-healing, Docker deployment
 - ✅ **Phase 2 (Pattern Analysis)** - Reliability tracking, database schema
-- ✅ **Phase 3 (AI Intelligence)** - Local LLM, Claude integration, automation analysis and tracking
 - ✅ **Multi-Instance Support** - Monitor multiple HA instances with aggregate views
 
 **Test Coverage:** 740+ tests passing

@@ -104,7 +104,6 @@ When `instance_id` is `"all"` or omitted, the API returns aggregated data from a
 | `GET /api/healing/history` | Returns healing actions from all instances |
 | `GET /api/patterns/reliability` | Aggregates reliability stats by integration |
 | `GET /api/patterns/failures` | Returns failures from all instances |
-| `GET /api/patterns/summary` | Aggregates summary statistics |
 | `GET /api/automations` | Returns automations from all instances |
 
 **Response Changes in Aggregate Mode:**
@@ -235,9 +234,6 @@ GET /api/patterns/reliability?instance_id=home
 
 # Get failure events from specific instance
 GET /api/patterns/failures?instance_id=vacation&hours=24
-
-# Get weekly summary for specific instance
-GET /api/patterns/summary?instance_id=home&days=7
 ```
 
 #### Healing
@@ -516,8 +512,7 @@ HABossService
 │
 └── shared:
     ├── database           (Single shared database)
-    ├── config             (Global configuration)
-    └── llm_router         (Shared AI clients)
+    └── config             (Global configuration)
 ```
 
 ### Data Isolation
@@ -531,7 +526,6 @@ HABossService
 
 **Shared:**
 - Database (with `instance_id` column)
-- LLM clients (Ollama, Claude)
 - API server
 - Configuration
 

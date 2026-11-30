@@ -20,7 +20,6 @@ Complete installation guide for HA Boss, covering Docker deployment (recommended
   - [Setup with pip (Traditional)](#setup-with-pip-traditional)
   - [Configuration for Local Development](#configuration-for-local-development)
   - [Running Locally](#running-locally)
-- [Optional: Ollama LLM Setup](#optional-ollama-llm-setup)
 - [Configuration Reference](#configuration-reference)
   - [Environment Variables](#environment-variables)
   - [Configuration File Options](#configuration-file-options)
@@ -432,77 +431,6 @@ mypy ha_boss              # Type checking
 black --check . && ruff check . && mypy ha_boss && pytest
 ```
 
-## Optional: Ollama LLM Setup
-
-HA Boss includes AI-powered features (enhanced notifications, weekly summaries, automation analysis) using a local LLM via Ollama. This is completely optional.
-
-### Why Use Ollama?
-
-- **Privacy**: All AI processing happens locally (no external API calls)
-- **No Cost**: Free, open-source models
-- **Offline**: Works without internet (after initial model download)
-- **Enhanced Features**: Better notifications and insights
-
-### Quick Ollama Setup
-
-Add to your `docker-compose.yml`:
-
-```yaml
-services:
-  ollama:
-    image: ollama/ollama:latest
-    container_name: haboss_ollama
-    volumes:
-      - ollama_data:/root/.ollama
-    ports:
-      - "11434:11434"
-    restart: unless-stopped
-
-  haboss:
-    # ... existing config ...
-    depends_on:
-      - ollama
-    environment:
-      # ... existing vars ...
-      - OLLAMA_URL=http://ollama:11434
-      - OLLAMA_MODEL=llama3.1:8b
-
-volumes:
-  ollama_data:
-```
-
-Pull the model:
-
-```bash
-# Start containers
-docker-compose up -d
-
-# Download Llama 3.1 8B model (4.6GB, one-time download)
-docker exec haboss_ollama ollama pull llama3.1:8b
-
-# Verify model is available
-docker exec haboss_ollama ollama list
-
-# Test it works
-docker exec haboss_ollama ollama run llama3.1:8b "Say hello"
-```
-
-Enable in HA Boss configuration (`config/config.yaml`):
-
-```yaml
-intelligence:
-  ollama_enabled: true
-  ollama_url: "http://ollama:11434"
-  ollama_model: "llama3.1:8b"
-```
-
-Restart HA Boss:
-```bash
-docker-compose restart haboss
-```
-
-For detailed LLM setup including performance benchmarks and troubleshooting, see: [docs/LLM_SETUP.md](/home/jason/projects/ha_boss/docs/LLM_SETUP.md)
-
 ## Configuration Reference
 
 ### Environment Variables
@@ -530,15 +458,6 @@ LOG_LEVEL=INFO
 
 # Operational mode: production, dry_run, testing
 MODE=production
-
-# Ollama LLM configuration (optional)
-OLLAMA_URL=http://localhost:11434
-OLLAMA_MODEL=llama3.1:8b
-OLLAMA_ENABLED=true
-
-# Claude API (optional, for advanced features)
-CLAUDE_API_KEY=sk-ant-...
-CLAUDE_ENABLED=false
 
 # Email notifications (future feature)
 EMAIL_PASSWORD=your_app_password_here
@@ -613,9 +532,7 @@ healing:
 ```yaml
 notifications:
   on_healing_failure: true    # Notify when auto-heal fails
-  weekly_summary: true        # Weekly health reports
   ha_service: "persistent_notification.create"
-  ai_enhanced: true          # Use LLM for enhanced notifications
 ```
 
 **Logging Configuration**:
@@ -905,15 +822,6 @@ monitoring:
     - "sensor.critical_*"
 ```
 
-**Problem**: Slow LLM responses (if using Ollama)
-
-**Check**: This is expected in CPU mode (~10-60s depending on response length). See [docs/LLM_SETUP.md](/home/jason/projects/ha_boss/docs/LLM_SETUP.md) for performance benchmarks.
-
-**Solutions**:
-- Use smaller model: `llama3.1:3b` (faster but lower quality)
-- Disable LLM features: Set `ollama_enabled: false` in config
-- Future: GPU acceleration (tracked in Issue #52)
-
 ### Docker Issues
 
 **Problem**: Container keeps restarting
@@ -1011,23 +919,14 @@ After successful installation:
    docker-compose exec haboss haboss patterns reliability
    ```
 
-3. **Set Up Weekly Summaries**: Enable AI-generated weekly health reports
-   ```yaml
-   # In config.yaml
-   notifications:
-     weekly_summary: true
-   intelligence:
-     ollama_enabled: true  # Optional, for enhanced summaries
-   ```
-
-4. **Explore CLI Commands**: Learn about available management commands
+3. **Explore CLI Commands**: Learn about available management commands
    ```bash
    docker-compose exec haboss haboss --help
    ```
 
    See full CLI reference: [CLI-Commands.md](/home/jason/projects/ha_boss/docs/wiki/CLI-Commands.md)
 
-5. **Join the Community**:
+4. **Join the Community**:
    - Read documentation: [GitHub Wiki](https://github.com/jasonthagerty/ha_boss/wiki)
    - Report issues: [GitHub Issues](https://github.com/jasonthagerty/ha_boss/issues)
    - Participate in discussions: [GitHub Discussions](https://github.com/jasonthagerty/ha_boss/discussions)

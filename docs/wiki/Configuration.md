@@ -11,7 +11,6 @@ Complete configuration reference for HA Boss, covering all settings, environment
   - [Monitoring](#monitoring)
   - [Healing](#healing)
   - [Notifications](#notifications)
-  - [Intelligence](#intelligence)
   - [Database](#database)
   - [Logging](#logging)
   - [WebSocket](#websocket)
@@ -273,17 +272,13 @@ Notification delivery configuration for alerts and reports.
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
 | `on_healing_failure` | boolean | `true` | Notify when healing fails |
-| `weekly_summary` | boolean | `true` | Send weekly summary reports |
 | `ha_service` | string | `"persistent_notification.create"` | Home Assistant notification service |
-| `ai_enhanced` | boolean | `true` | Enable AI-enhanced notifications with LLM analysis |
 
 **Example**:
 ```yaml
 notifications:
   on_healing_failure: true
-  weekly_summary: true
   ha_service: "persistent_notification.create"
-  ai_enhanced: true  # Requires Ollama or Claude configured
 ```
 
 **Alternative Notification Services**:
@@ -303,186 +298,7 @@ notifications:
 
 **Environment Variables**:
 - `NOTIFICATIONS__ON_HEALING_FAILURE`
-- `NOTIFICATIONS__WEEKLY_SUMMARY`
 - `NOTIFICATIONS__HA_SERVICE`
-- `NOTIFICATIONS__AI_ENHANCED`
-
-**AI-Enhanced Notifications**:
-
-Requires Ollama or Claude configured in `intelligence` section. When enabled:
-- Adds natural language explanations to failure notifications
-- Provides troubleshooting recommendations
-- Analyzes failure patterns
-- Generates contextual insights
-
-Example notification **without AI**:
-```
-HA Boss Alert
-Entity: sensor.outdoor_temperature
-Status: unavailable
-Integration: met
-```
-
-Example notification **with AI**:
-```
-HA Boss Alert
-Entity: sensor.outdoor_temperature
-Status: unavailable
-Integration: met
-
-AI Insight:
-The Met.no weather integration failed due to API rate limiting.
-This typically occurs when polling too frequently. Consider:
-1. Increasing update interval to 10+ minutes
-2. Reducing number of weather sensors
-3. Using local weather station instead
-```
-
-**Weekly Summary Reports**:
-
-Sent every Monday at 09:00 (configurable) as Home Assistant persistent notification. Includes:
-- Integration reliability scores
-- Healing success rates
-- Failure patterns and trends
-- AI-generated recommendations
-- Week-over-week comparison
-
-Disable if you prefer manual reporting via CLI:
-```yaml
-notifications:
-  weekly_summary: false
-```
-
-Then generate on-demand:
-```bash
-haboss report weekly
-```
-
----
-
-### Intelligence
-
-AI/LLM configuration for Phase 3 intelligence features.
-
-| Setting | Type | Default | Range | Description |
-|---------|------|---------|-------|-------------|
-| `pattern_collection_enabled` | boolean | `true` | - | Enable pattern collection for reliability analysis |
-| `anomaly_detection_enabled` | boolean | `true` | - | Enable automatic anomaly detection |
-| `anomaly_sensitivity_threshold` | float | `2.0` | 1.0-5.0 | Standard deviations for anomaly detection |
-| `anomaly_scan_hours` | integer | `24` | 1-168 | Hours of data to scan for anomalies |
-| `ollama_enabled` | boolean | `true` | - | Enable Ollama for AI features |
-| `ollama_url` | string | `"http://localhost:11434"` | - | Ollama API URL |
-| `ollama_model` | string | `"llama3.1:8b"` | - | Ollama model to use |
-| `ollama_timeout_seconds` | float | `30.0` | ≥ 1.0 | Ollama request timeout |
-| `claude_enabled` | boolean | `false` | - | Enable Claude API for complex tasks |
-| `claude_api_key` | string | `null` | - | Claude API key (optional) |
-| `claude_model` | string | `"claude-3-5-sonnet-20241022"` | - | Claude model to use |
-
-**Example - Local LLM Only** (privacy-first):
-```yaml
-intelligence:
-  # Pattern collection (Phase 2)
-  pattern_collection_enabled: true
-
-  # Anomaly detection
-  anomaly_detection_enabled: true
-  anomaly_sensitivity_threshold: 2.0  # Higher = less sensitive
-  anomaly_scan_hours: 24
-
-  # Local LLM (Ollama)
-  ollama_enabled: true
-  ollama_url: "http://localhost:11434"
-  ollama_model: "llama3.1:8b"
-  ollama_timeout_seconds: 30.0
-
-  # No cloud LLM
-  claude_enabled: false
-```
-
-**Example - Hybrid LLM** (local + cloud):
-```yaml
-intelligence:
-  pattern_collection_enabled: true
-  anomaly_detection_enabled: true
-
-  # Local LLM for routine tasks
-  ollama_enabled: true
-  ollama_url: "http://ollama:11434"  # Docker service name
-  ollama_model: "llama3.1:8b"
-
-  # Cloud LLM for complex tasks (automation generation)
-  claude_enabled: true
-  claude_api_key: "${CLAUDE_API_KEY}"
-  claude_model: "claude-3-5-sonnet-20241022"
-```
-
-**Example - No AI Features**:
-```yaml
-intelligence:
-  pattern_collection_enabled: true  # Still collect data
-  anomaly_detection_enabled: false
-  ollama_enabled: false
-  claude_enabled: false
-```
-
-**Environment Variables**:
-- `INTELLIGENCE__PATTERN_COLLECTION_ENABLED`
-- `INTELLIGENCE__ANOMALY_DETECTION_ENABLED`
-- `INTELLIGENCE__ANOMALY_SENSITIVITY_THRESHOLD`
-- `INTELLIGENCE__ANOMALY_SCAN_HOURS`
-- `INTELLIGENCE__OLLAMA_ENABLED`
-- `INTELLIGENCE__OLLAMA_URL`
-- `INTELLIGENCE__OLLAMA_MODEL`
-- `INTELLIGENCE__OLLAMA_TIMEOUT_SECONDS`
-- `INTELLIGENCE__CLAUDE_ENABLED`
-- `INTELLIGENCE__CLAUDE_API_KEY` or `CLAUDE_API_KEY`
-- `INTELLIGENCE__CLAUDE_MODEL`
-
-**Anomaly Detection Sensitivity**:
-
-- **1.0**: Very sensitive (many alerts, potential false positives)
-- **2.0**: Balanced (recommended for most setups)
-- **3.0**: Conservative (fewer alerts, only major anomalies)
-- **5.0**: Very conservative (rare alerts, only severe issues)
-
-**Ollama Models**:
-
-| Model | Size | RAM | Speed | Quality | Use Case |
-|-------|------|-----|-------|---------|----------|
-| `llama3.1:8b` | 4.6GB | 8GB | Medium | High | Recommended |
-| `mistral:7b` | 4.1GB | 8GB | Fast | Good | Alternative |
-| `llama3.1:3b` | 2.0GB | 4GB | Very Fast | Fair | Low-resource systems |
-| `llama3.1:70b` | 40GB | 64GB | Slow | Excellent | Overkill for HA Boss |
-
-**Claude Models**:
-
-| Model | Context | Speed | Cost | Use Case |
-|-------|---------|-------|------|----------|
-| `claude-3-5-sonnet-20241022` | 200K | Fast | Medium | Recommended |
-| `claude-3-opus-20240229` | 200K | Slow | High | Maximum quality |
-| `claude-3-haiku-20240307` | 200K | Very Fast | Low | Budget option |
-
-**LLM Routing Strategy**:
-
-HA Boss automatically routes tasks to the most appropriate LLM:
-
-| Task | LLM Used | Rationale |
-|------|----------|-----------|
-| Enhanced notifications | Ollama | Fast, local, privacy-first |
-| Anomaly detection | Ollama | Pattern matching, low latency |
-| Weekly summaries | Ollama | Routine analysis, no complex reasoning |
-| Automation analysis | Ollama | Structural analysis, simple patterns |
-| Automation generation | Claude | Complex reasoning, YAML structure validation |
-
-**Graceful Degradation**:
-
-All AI features gracefully degrade if LLM unavailable:
-- Notifications: Simple text without AI insights
-- Anomaly detection: Basic threshold detection
-- Weekly summaries: Stats-only reports
-- Automation features: Disabled (requires LLM)
-
-See [AI Features Guide](../AI_FEATURES.md) for detailed setup and usage.
 
 ---
 
@@ -786,7 +602,6 @@ Use double underscore (`__`) to access nested fields:
 HOME_ASSISTANT__URL=http://homeassistant.local:8123
 HOME_ASSISTANT__TOKEN=your_token_here
 MONITORING__GRACE_PERIOD_SECONDS=300
-INTELLIGENCE__OLLAMA_ENABLED=true
 ```
 
 ### Common Environment Variables
@@ -799,13 +614,6 @@ HA_TOKEN=your_long_lived_access_token_here
 # Optional shortcuts (alternative to nested format)
 LOG_LEVEL=INFO
 MODE=production
-
-# Ollama configuration
-OLLAMA_URL=http://localhost:11434
-OLLAMA_MODEL=llama3.1:8b
-
-# Claude configuration (optional)
-CLAUDE_API_KEY=sk-ant-...
 
 # Development
 LOG_LEVEL=DEBUG
@@ -832,9 +640,7 @@ TEST_HA_TOKEN=test_token
 | `HEALING__CIRCUIT_BREAKER_THRESHOLD` | `healing.circuit_breaker_threshold` | integer | `10` |
 | `HEALING__CIRCUIT_BREAKER_RESET_SECONDS` | `healing.circuit_breaker_reset_seconds` | integer | `3600` |
 | `NOTIFICATIONS__ON_HEALING_FAILURE` | `notifications.on_healing_failure` | boolean | `true` |
-| `NOTIFICATIONS__WEEKLY_SUMMARY` | `notifications.weekly_summary` | boolean | `true` |
 | `NOTIFICATIONS__HA_SERVICE` | `notifications.ha_service` | string | `persistent_notification.create` |
-| `NOTIFICATIONS__AI_ENHANCED` | `notifications.ai_enhanced` | boolean | `true` |
 | `LOG_LEVEL` or `LOGGING__LEVEL` | `logging.level` | string | `INFO` |
 | `LOGGING__FORMAT` | `logging.format` | string | `json` |
 | `LOGGING__FILE` | `logging.file` | Path | `/data/ha_boss.log` |
@@ -849,17 +655,6 @@ TEST_HA_TOKEN=test_token
 | `REST__TIMEOUT_SECONDS` | `rest.timeout_seconds` | integer | `10` |
 | `REST__RETRY_ATTEMPTS` | `rest.retry_attempts` | integer | `3` |
 | `REST__RETRY_BASE_DELAY_SECONDS` | `rest.retry_base_delay_seconds` | float | `1.0` |
-| `INTELLIGENCE__PATTERN_COLLECTION_ENABLED` | `intelligence.pattern_collection_enabled` | boolean | `true` |
-| `INTELLIGENCE__ANOMALY_DETECTION_ENABLED` | `intelligence.anomaly_detection_enabled` | boolean | `true` |
-| `INTELLIGENCE__ANOMALY_SENSITIVITY_THRESHOLD` | `intelligence.anomaly_sensitivity_threshold` | float | `2.0` |
-| `INTELLIGENCE__ANOMALY_SCAN_HOURS` | `intelligence.anomaly_scan_hours` | integer | `24` |
-| `INTELLIGENCE__OLLAMA_ENABLED` or `OLLAMA_ENABLED` | `intelligence.ollama_enabled` | boolean | `true` |
-| `INTELLIGENCE__OLLAMA_URL` or `OLLAMA_URL` | `intelligence.ollama_url` | string | `http://localhost:11434` |
-| `INTELLIGENCE__OLLAMA_MODEL` or `OLLAMA_MODEL` | `intelligence.ollama_model` | string | `llama3.1:8b` |
-| `INTELLIGENCE__OLLAMA_TIMEOUT_SECONDS` | `intelligence.ollama_timeout_seconds` | float | `30.0` |
-| `INTELLIGENCE__CLAUDE_ENABLED` or `CLAUDE_ENABLED` | `intelligence.claude_enabled` | boolean | `false` |
-| `INTELLIGENCE__CLAUDE_API_KEY` or `CLAUDE_API_KEY` | `intelligence.claude_api_key` | string | `sk-ant-...` |
-| `INTELLIGENCE__CLAUDE_MODEL` or `CLAUDE_MODEL` | `intelligence.claude_model` | string | `claude-3-5-sonnet-20241022` |
 | `MODE` | `mode` | string | `production` |
 
 ### Environment Variable Substitution in YAML
@@ -870,9 +665,6 @@ Use `${VAR_NAME}` syntax in YAML to load from environment:
 home_assistant:
   url: "${HA_URL}"
   token: "${HA_TOKEN}"
-
-intelligence:
-  claude_api_key: "${CLAUDE_API_KEY}"
 ```
 
 If environment variable is not set, the placeholder is kept and validation will fail (for required fields).
@@ -1005,19 +797,6 @@ healing:
 
 notifications:
   on_healing_failure: true
-  weekly_summary: true
-  ai_enhanced: true
-
-intelligence:
-  pattern_collection_enabled: true
-  anomaly_detection_enabled: true
-
-  # Local LLM only (privacy-first)
-  ollama_enabled: true
-  ollama_url: "http://localhost:11434"
-  ollama_model: "llama3.1:8b"
-
-  claude_enabled: false
 
 logging:
   level: "INFO"
@@ -1068,24 +847,7 @@ healing:
 
 notifications:
   on_healing_failure: true
-  weekly_summary: true
-  ai_enhanced: true
   ha_service: "notify.mobile_app"  # Mobile notifications
-
-intelligence:
-  pattern_collection_enabled: true
-  anomaly_detection_enabled: true
-  anomaly_sensitivity_threshold: 1.5  # More sensitive
-
-  # Hybrid LLM setup
-  ollama_enabled: true
-  ollama_url: "http://ollama:11434"
-  ollama_model: "llama3.1:8b"
-  ollama_timeout_seconds: 30
-
-  claude_enabled: true
-  claude_api_key: "${CLAUDE_API_KEY}"
-  claude_model: "claude-3-5-sonnet-20241022"
 
 logging:
   level: "INFO"
@@ -1130,18 +892,6 @@ healing:
 
 notifications:
   on_healing_failure: true
-  weekly_summary: false  # Manual reports during dev
-  ai_enhanced: true
-
-intelligence:
-  pattern_collection_enabled: true
-  anomaly_detection_enabled: true
-
-  ollama_enabled: true
-  ollama_url: "http://localhost:11434"
-  ollama_model: "llama3.1:8b"
-
-  claude_enabled: false  # Avoid API costs during dev
 
 logging:
   level: "DEBUG"  # Verbose logging
@@ -1170,8 +920,6 @@ services:
     image: jasonthagerty/ha_boss:latest
     container_name: haboss
     restart: unless-stopped
-    depends_on:
-      - ollama
     environment:
       # Required
       - HA_URL=${HA_URL}
@@ -1180,34 +928,14 @@ services:
       # Optional overrides
       - LOG_LEVEL=INFO
       - MODE=production
-
-      # Ollama configuration (use service name)
-      - OLLAMA_URL=http://ollama:11434
-      - OLLAMA_MODEL=llama3.1:8b
-
-      # Claude API (optional)
-      - CLAUDE_API_KEY=${CLAUDE_API_KEY}
-      - CLAUDE_ENABLED=true
     volumes:
       - ./config:/config:ro  # Read-only config
       - haboss_data:/data    # Persistent data
     networks:
       - haboss-network
 
-  ollama:
-    image: ollama/ollama:latest
-    container_name: haboss_ollama
-    restart: unless-stopped
-    volumes:
-      - ollama_data:/root/.ollama
-    ports:
-      - "11434:11434"
-    networks:
-      - haboss-network
-
 volumes:
   haboss_data:
-  ollama_data:
 
 networks:
   haboss-network:
@@ -1220,63 +948,7 @@ Corresponding `.env` file:
 # Required
 HA_URL=http://homeassistant.local:8123
 HA_TOKEN=your_long_lived_access_token_here
-
-# Optional
-CLAUDE_API_KEY=sk-ant-your_api_key_here
 ```
-
----
-
-### Privacy-First Setup
-
-Maximum privacy configuration (no cloud services):
-
-```yaml
-home_assistant:
-  url: "${HA_URL}"
-  token: "${HA_TOKEN}"
-
-monitoring:
-  grace_period_seconds: 300
-  health_check_interval_seconds: 60
-
-healing:
-  enabled: true
-  max_attempts: 3
-  cooldown_seconds: 300
-
-notifications:
-  on_healing_failure: true
-  weekly_summary: true
-  ai_enhanced: true  # Uses local LLM only
-
-intelligence:
-  pattern_collection_enabled: true
-  anomaly_detection_enabled: true
-
-  # Local LLM only
-  ollama_enabled: true
-  ollama_url: "http://localhost:11434"
-  ollama_model: "llama3.1:8b"
-
-  # No cloud services
-  claude_enabled: false
-
-logging:
-  level: "INFO"
-  format: "text"
-
-database:
-  retention_days: 30
-
-mode: "production"
-```
-
-**Privacy guarantees**:
-- All data stays local
-- No internet connection required (after Ollama model download)
-- No cloud API calls
-- No external telemetry
 
 ---
 
@@ -1346,7 +1018,6 @@ ConfigurationError: HA_TOKEN environment variable is not set
 | **Format Checking** | Always | URLs, paths must be valid format |
 | **Connectivity** | Startup | Verify Home Assistant is reachable |
 | **Authentication** | Startup | Verify token is valid |
-| **LLM Availability** | Runtime | Check Ollama/Claude accessible |
 
 ---
 
@@ -1364,9 +1035,7 @@ ConfigurationError: HA_TOKEN environment variable is not set
 
 1. **Target monitoring**: Use `include` to monitor only critical entities
 2. **Adjust intervals**: Balance responsiveness vs. resource usage
-3. **Enable pattern collection**: Improves anomaly detection over time
-4. **Use local LLM**: Ollama faster than Claude for routine tasks
-5. **Monitor resource usage**: Check CPU, RAM, disk I/O regularly
+3. **Monitor resource usage**: Check CPU, RAM, disk I/O regularly
 
 ### Reliability
 
@@ -1374,7 +1043,6 @@ ConfigurationError: HA_TOKEN environment variable is not set
 2. **Conservative circuit breaker**: Prevent infinite retry loops
 3. **Appropriate grace periods**: Avoid false positives from brief outages
 4. **Enable notifications**: Stay informed of issues
-5. **Review weekly summaries**: Identify reliability trends
 
 ### Maintenance
 
@@ -1469,25 +1137,6 @@ docker ps | grep homeassistant
         http://homeassistant.local:8123/api/
    ```
 
-### Ollama Not Available
-
-**Symptom**: "Ollama not available" in logs
-
-**Solutions**:
-```bash
-# Check Ollama container running
-docker ps | grep ollama
-
-# Test Ollama API
-curl http://localhost:11434/api/tags
-
-# Check model downloaded
-docker exec haboss_ollama ollama list
-
-# Pull model if missing
-docker exec haboss_ollama ollama pull llama3.1:8b
-```
-
 ### High CPU Usage
 
 **Symptom**: HA Boss consuming excessive CPU
@@ -1495,14 +1144,12 @@ docker exec haboss_ollama ollama pull llama3.1:8b
 **Possible causes**:
 - Monitoring too many entities (thousands)
 - Health check interval too low (< 10s)
-- Ollama inference running continuously
 - WebSocket reconnection loop
 
 **Solutions**:
 1. Use `include` patterns to reduce monitored entities
 2. Increase `health_check_interval_seconds`
 3. Check logs for reconnection issues
-4. Monitor Ollama usage: `docker stats haboss_ollama`
 
 ### Database Growing Too Large
 
@@ -1531,8 +1178,6 @@ docker exec haboss haboss db vacuum
 ## Additional Resources
 
 - **Main Documentation**: [README.md](../../README.md)
-- **AI Features Guide**: [AI_FEATURES.md](../AI_FEATURES.md)
-- **LLM Setup Guide**: [LLM_SETUP.md](../LLM_SETUP.md)
 - **CLI Commands**: [CLI-Commands.md](./CLI-Commands.md)
 - **Developer Guide**: [CLAUDE.md](../../CLAUDE.md)
 - **Example Configuration**: [config.yaml.example](../../config/config.yaml.example)
@@ -1541,5 +1186,4 @@ docker exec haboss haboss db vacuum
 ---
 
 **Last Updated**: 2024-12-19
-**HA Boss Version**: Phase 3 (AI-Powered Intelligence Layer)
 **Status**: Complete

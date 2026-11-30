@@ -40,7 +40,6 @@ body:
       options:
         - Monitoring (WebSocket, health checks, state tracking)
         - Healing (integration reload, strategies, cooldowns)
-        - AI/Intelligence (LLM integration, analysis, insights)
         - Automation (generation, analysis, optimization)
         - Pattern Analysis (reliability, failure tracking, metrics)
         - CLI (new commands, output formats)

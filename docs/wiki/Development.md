@@ -707,12 +707,12 @@ Fixes #56
 ```
 
 ```
-docs: update configuration guide with LLM settings
+docs: update configuration guide with monitoring settings
 
 Added documentation for:
-- Ollama configuration
-- Claude API setup
-- LLM router behavior
+- Grace period configuration
+- Stale entity detection thresholds
+- Notification channel setup
 
 Closes #78
 ```

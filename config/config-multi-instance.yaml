@@ -66,9 +66,7 @@ healing:
 
 notifications:
   on_healing_failure: true
-  weekly_summary: true
   ha_service: "persistent_notification.create"
-  ai_enhanced: true
 
 mode: "production"
 
@@ -93,21 +91,6 @@ rest:
   timeout_seconds: 10
   retry_attempts: 3
   retry_base_delay_seconds: 1.0
-
-intelligence:
-  pattern_collection_enabled: true
-  anomaly_detection_enabled: true
-  anomaly_sensitivity_threshold: 2.0
-  anomaly_scan_hours: 24
-
-  ollama_enabled: true
-  ollama_url: "http://localhost:11434"
-  ollama_model: "llama3.1:8b"
-  ollama_timeout_seconds: 30
-
-  claude_enabled: false
-  claude_api_key: "${CLAUDE_API_KEY}"
-  claude_model: "claude-3-5-sonnet-20241022"
 
 api:
   enabled: true

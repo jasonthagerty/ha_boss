@@ -661,5 +661,4 @@ ls -la data config
 
 - [README.md](../README.md) - Project overview and quick start
 - [CLAUDE.md](../CLAUDE.md) - Development guide for contributors
-- [AI_FEATURES.md](AI_FEATURES.md) - AI capabilities and LLM setup
 - [INSTANCE_AUTHORIZATION_ANALYSIS.md](INSTANCE_AUTHORIZATION_ANALYSIS.md) - Future authorization features
