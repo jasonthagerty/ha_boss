@@ -634,8 +634,13 @@ class HABossService:
             logger.debug(f"[{instance_id}] Fetching REST API snapshot for validation...")
             states = await ha_client.get_states()
             for state_data in states:
-                if state_data.get("entity_id"):
-                    await state_tracker.update_state(state_data)
+                entity_id = state_data.get("entity_id")
+                if entity_id:
+                    # update_state() takes the WebSocket event shape; a bare REST state
+                    # has no "new_state" and must be wrapped (as at startup).
+                    await state_tracker.update_state(
+                        {"entity_id": entity_id, "new_state": state_data}
+                    )
             logger.debug(f"[{instance_id}] Validated {len(states)} entities via REST snapshot")
 
         await self._run_periodic(

@@ -114,7 +114,8 @@ class TestHealthMonitorDetection:
         assert issue_type == "unknown"
 
     def test_detect_stale(self, health_monitor: HealthMonitor) -> None:
-        """Test detection of stale entity."""
+        """An opted-in entity with no state change past the threshold is stale."""
+        health_monitor.config.monitoring.stale_entities = ["sensor.test"]
         # Entity not updated for 2 hours (threshold is 1 hour)
         old_time = datetime.now(UTC) - timedelta(hours=2)
         entity_state = EntityState(
@@ -125,6 +126,43 @@ class TestHealthMonitorDetection:
 
         issue_type = health_monitor._detect_issue_type(entity_state)
         assert issue_type == "stale"
+
+    def test_stale_check_is_opt_in(self, health_monitor: HealthMonitor) -> None:
+        """Without a stale_entities match, an old last_updated is not an issue.
+
+        HA only bumps last_updated on a state change, so a light left on for hours
+        is healthy, not stale.
+        """
+        health_monitor.config.monitoring.stale_entities = []
+        entity_state = EntityState(
+            entity_id="light.porch",
+            state="on",
+            last_updated=datetime.now(UTC) - timedelta(days=3),
+        )
+
+        assert health_monitor._detect_issue_type(entity_state) is None
+
+    def test_stale_entities_patterns(self, health_monitor: HealthMonitor) -> None:
+        health_monitor.config.monitoring.stale_entities = ["sensor.ups_*"]
+        old = datetime.now(UTC) - timedelta(hours=2)
+
+        ups = EntityState(entity_id="sensor.ups_status", state="online", last_updated=old)
+        other = EntityState(entity_id="sensor.battery", state="100", last_updated=old)
+
+        assert health_monitor._detect_issue_type(ups) == "stale"
+        assert health_monitor._detect_issue_type(other) is None
+
+    def test_unavailable_and_unknown_do_not_need_opt_in(
+        self, health_monitor: HealthMonitor
+    ) -> None:
+        health_monitor.config.monitoring.stale_entities = []
+        now = datetime.now(UTC)
+
+        unavailable = EntityState(entity_id="light.a", state="unavailable", last_updated=now)
+        unknown = EntityState(entity_id="sensor.b", state="unknown", last_updated=now)
+
+        assert health_monitor._detect_issue_type(unavailable) == "unavailable"
+        assert health_monitor._detect_issue_type(unknown) == "unknown"
 
     def test_detect_healthy(self, health_monitor: HealthMonitor) -> None:
         """Test detection when entity is healthy."""

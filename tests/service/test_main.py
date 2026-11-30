@@ -794,3 +794,55 @@ class TestRunPeriodic:
 
         assert ha_client.get_states.await_count == 2
         assert sleeps == [300, 300]
+
+
+class TestSnapshotValidationKeepsCache:
+    """Regression: the periodic REST snapshot used to evict every monitored entity.
+
+    It passed bare REST states to StateTracker.update_state(), which reads a missing
+    'new_state' as "entity deleted from HA" — so each snapshot emptied the cache and
+    stale / already-unavailable entities were never checked.
+    """
+
+    @pytest.mark.asyncio
+    async def test_snapshot_refreshes_instead_of_evicting(self, service: HABossService) -> None:
+        from ha_boss.monitoring.state_tracker import StateTracker
+
+        tracker = StateTracker("default", MagicMock())
+        rest_states = [
+            {
+                "entity_id": "sensor.freezer",
+                "state": "-18",
+                "last_updated": "2026-11-30T12:00:00Z",
+                "attributes": {},
+            },
+            {
+                "entity_id": "light.porch",
+                "state": "unavailable",
+                "last_updated": "2026-11-30T12:00:00Z",
+                "attributes": {},
+            },
+        ]
+        later = [dict(rest_states[0], state="-17"), rest_states[1]]
+
+        ha_client = AsyncMock()
+        ha_client.get_states.return_value = later
+        service.ha_clients["default"] = ha_client
+        service.state_trackers["default"] = tracker
+        service.config.monitoring.snapshot_interval_seconds = 300
+
+        async def stop_after_first_sleep(_delay: float) -> None:
+            service._shutdown_event.set()
+
+        with (
+            patch.object(tracker, "_persist_entity", new=AsyncMock()),
+            patch.object(tracker, "_record_state_history", new=AsyncMock()),
+        ):
+            await tracker.initialize(rest_states)
+            with patch("asyncio.sleep", new=stop_after_first_sleep):
+                await service._periodic_snapshot_validation("default")
+
+        freezer = await tracker.get_state("sensor.freezer")
+        porch = await tracker.get_state("light.porch")
+        assert freezer is not None and freezer.state == "-17"
+        assert porch is not None and porch.state == "unavailable"

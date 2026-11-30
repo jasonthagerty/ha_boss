@@ -297,8 +297,18 @@ class MonitoringConfig(BaseSettings):
     )
     stale_threshold_seconds: int = Field(
         default=3600,
-        description="Threshold for stale entities (no updates)",
+        description="Seconds without a state change before a stale_entities match is stale",
         ge=0,
+    )
+    stale_entities: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Entity patterns to check for staleness (no state change within "
+            "stale_threshold_seconds). Empty = stale detection off. Home Assistant only "
+            "updates last_updated when the state changes, so a light left on or an idle "
+            "scene looks 'stale' — list only entities expected to change regularly "
+            "(e.g. a sensor that reports every few minutes)."
+        ),
     )
     snapshot_interval_seconds: int = Field(
         default=300,
@@ -388,6 +398,17 @@ class MonitoringConfig(BaseSettings):
             True if the entity matches any ``unavailable_ok`` pattern.
         """
         return any(fnmatch.fnmatch(entity_id, pattern) for pattern in self.unavailable_ok)
+
+    def is_stale_check_enabled(self, entity_id: str) -> bool:
+        """Check if an entity is opted in to stale detection.
+
+        Args:
+            entity_id: Entity to check against the ``stale_entities`` patterns.
+
+        Returns:
+            True if the entity matches any ``stale_entities`` pattern.
+        """
+        return any(fnmatch.fnmatch(entity_id, pattern) for pattern in self.stale_entities)
 
 
 class NotificationsConfig(BaseSettings):
