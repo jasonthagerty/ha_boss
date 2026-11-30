@@ -3,12 +3,10 @@
 from datetime import UTC, datetime
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import text
 
 from ha_boss.core.database import (
     CURRENT_DB_VERSION,
-    AutomationExecution,
-    AutomationServiceCall,
     Database,
     DatabaseVersion,
 )
@@ -203,63 +201,6 @@ async def test_migration_v3_to_v4_updates_version(v3_database):
 
 
 @pytest.mark.asyncio
-async def test_migration_v3_to_v4_allows_data_insertion(v3_database):
-    """Test that migrated tables accept data insertion."""
-    # Run migration
-    async with v3_database.async_session() as session:
-        await migrate_v3_to_v4(session)
-
-    # Insert test execution
-    async with v3_database.async_session() as session:
-        execution = AutomationExecution(
-            instance_id="test_instance",
-            automation_id="automation.test",
-            executed_at=datetime.now(UTC),
-            trigger_type="state",
-            duration_ms=500,
-            success=True,
-        )
-        session.add(execution)
-        await session.commit()
-
-    # Verify insertion
-    async with v3_database.async_session() as session:
-        result = await session.execute(
-            select(AutomationExecution).where(
-                AutomationExecution.automation_id == "automation.test"
-            )
-        )
-        retrieved = result.scalar_one()
-        assert retrieved.instance_id == "test_instance"
-        assert retrieved.success is True
-
-    # Insert test service call
-    async with v3_database.async_session() as session:
-        service_call = AutomationServiceCall(
-            instance_id="test_instance",
-            automation_id="automation.test",
-            service_name="light.turn_on",
-            entity_id="light.bedroom",
-            called_at=datetime.now(UTC),
-            response_time_ms=150,
-            success=True,
-        )
-        session.add(service_call)
-        await session.commit()
-
-    # Verify insertion
-    async with v3_database.async_session() as session:
-        result = await session.execute(
-            select(AutomationServiceCall).where(
-                AutomationServiceCall.service_name == "light.turn_on"
-            )
-        )
-        retrieved = result.scalar_one()
-        assert retrieved.entity_id == "light.bedroom"
-        assert retrieved.response_time_ms == 150
-
-
-@pytest.mark.asyncio
 async def test_downgrade_v4_to_v3_drops_tables(v3_database):
     """Test that v4→v3 downgrade drops automation tracking tables."""
     # Run migration to v4
@@ -358,10 +299,11 @@ async def test_fresh_database_no_migration(fresh_database):
     async with fresh_database.async_session() as session:
         result = await session.execute(
             text(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='automation_executions'"
+                "SELECT name FROM sqlite_master WHERE type='table' "
+                "AND name='out_of_scope_audit_status'"
             )
         )
-        assert result.scalar() == "automation_executions"
+        assert result.scalar() == "out_of_scope_audit_status"
 
 
 @pytest.mark.asyncio
@@ -650,62 +592,6 @@ async def test_migration_v6_to_v7_updates_version(v6_database):
     # Verify upgraded to v7
     version = await v6_database.get_version()
     assert version == 7
-
-
-@pytest.mark.asyncio
-async def test_migration_v6_to_v7_can_insert_data(v6_database):
-    """Test that v6→v7 migration creates functional tables."""
-    from ha_boss.core.database import (
-        AutomationDesiredState,
-        AutomationOutcomePattern,
-        AutomationOutcomeValidation,
-    )
-    from ha_boss.core.migrations.v7_add_outcome_validation import migrate_v6_to_v7
-
-    # Run migration
-    async with v6_database.async_session() as session:
-        await migrate_v6_to_v7(session)
-
-    # Test inserting into automation_desired_states
-    async with v6_database.async_session() as session:
-        desired_state = AutomationDesiredState(
-            instance_id="default",
-            automation_id="automation.test",
-            entity_id="light.test",
-            desired_state="on",
-            confidence=0.9,
-            inference_method="ai_analysis",
-        )
-        session.add(desired_state)
-        await session.commit()
-        assert desired_state.id is not None
-
-    # Test inserting into automation_outcome_validations
-    async with v6_database.async_session() as session:
-        validation = AutomationOutcomeValidation(
-            instance_id="default",
-            execution_id=1,
-            entity_id="light.test",
-            desired_state="on",
-            actual_state="on",
-            achieved=True,
-        )
-        session.add(validation)
-        await session.commit()
-        assert validation.id is not None
-
-    # Test inserting into automation_outcome_patterns
-    async with v6_database.async_session() as session:
-        pattern = AutomationOutcomePattern(
-            instance_id="default",
-            automation_id="automation.test",
-            entity_id="light.test",
-            observed_state="on",
-            occurrence_count=1,
-        )
-        session.add(pattern)
-        await session.commit()
-        assert pattern.id is not None
 
 
 @pytest.mark.asyncio

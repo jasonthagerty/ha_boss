@@ -324,8 +324,6 @@ def status(
     Displays:
     - Connection status to Home Assistant
     - Recent health issues detected
-    - Healing actions performed
-    - Circuit breaker status
     """
     console.print(
         Panel.fit(
@@ -548,10 +546,7 @@ def cleanup_database(
 ) -> None:
     """Clean up old database records.
 
-    Removes:
-    - Health events older than specified days
-    - Healing actions older than specified days
-    - Entities that no longer exist
+    Removes health events older than the specified number of days.
 
     This helps keep the database size manageable and performance optimal.
 
@@ -587,7 +582,7 @@ async def _cleanup_db(config: Config, days: int, dry_run: bool) -> None:
     """
     from sqlalchemy import delete, func, select
 
-    from ha_boss.core.database import Database, HealingAction, HealthEvent
+    from ha_boss.core.database import Database, HealthEvent
 
     cutoff_date = datetime.now(UTC) - timedelta(days=days)
 
@@ -600,18 +595,11 @@ async def _cleanup_db(config: Config, days: int, dry_run: bool) -> None:
                 .where(HealthEvent.timestamp < cutoff_date)
             )
 
-            healing_count = await session.scalar(
-                select(func.count())
-                .select_from(HealingAction)
-                .where(HealingAction.timestamp < cutoff_date)
-            )
-
             table = Table(show_header=False)
             table.add_column("Record Type", style="cyan")
             table.add_column("Count", justify="right")
 
             table.add_row("Health Events", str(health_count or 0))
-            table.add_row("Healing Actions", str(healing_count or 0))
 
             console.print("\n", table)
 
@@ -621,13 +609,13 @@ async def _cleanup_db(config: Config, days: int, dry_run: bool) -> None:
                 )
                 return
 
-            if not health_count and not healing_count:
+            if not health_count:
                 console.print("\n[green]No records to delete[/green]")
                 return
 
             # Confirm deletion
             if not typer.confirm(
-                f"\nDelete {(health_count or 0) + (healing_count or 0)} records?",
+                f"\nDelete {health_count} records?",
                 default=False,
             ):
                 console.print("[yellow]Cancelled[/yellow]")
@@ -644,16 +632,11 @@ async def _cleanup_db(config: Config, days: int, dry_run: bool) -> None:
                 await session.execute(
                     delete(HealthEvent).where(HealthEvent.timestamp < cutoff_date)
                 )
-                await session.execute(
-                    delete(HealingAction).where(HealingAction.timestamp < cutoff_date)
-                )
                 await session.commit()
 
                 progress.remove_task(task)
 
-            console.print(
-                f"\n[green]✓ Deleted {(health_count or 0) + (healing_count or 0)} records[/green]"
-            )
+            console.print(f"\n[green]✓ Deleted {health_count} records[/green]")
 
 
 # Patterns subcommands
