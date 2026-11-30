@@ -19,7 +19,7 @@ from ha_boss.core.config import Config
 from ha_boss.core.database import Database, OutOfScopeAuditStatus
 from ha_boss.core.ha_client import HomeAssistantClient
 from ha_boss.discovery.entity_discovery import EntityDiscoveryService
-from ha_boss.healing.integration_manager import IntegrationDiscovery
+from ha_boss.discovery.integration_manager import IntegrationDiscovery
 from ha_boss.notifications.manager import NotificationChannel, NotificationManager
 from ha_boss.notifications.templates import (
     NotificationContext,

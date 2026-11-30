@@ -24,7 +24,7 @@ FROM python:3.12-slim
 
 # Set labels
 LABEL org.opencontainers.image.title="HA Boss" \
-      org.opencontainers.image.description="Home Assistant monitoring and auto-healing service" \
+      org.opencontainers.image.description="Home Assistant monitor-and-notify watchdog" \
       org.opencontainers.image.vendor="Jason Hagerty" \
       org.opencontainers.image.source="https://github.com/jasonthagerty/ha_boss"
 

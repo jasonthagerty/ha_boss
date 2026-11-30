@@ -13,7 +13,7 @@ from ha_boss.core.exceptions import DatabaseError
 
 if TYPE_CHECKING:
     from ha_boss.discovery.entity_discovery import EntityDiscoveryService
-    from ha_boss.healing.integration_manager import IntegrationDiscovery
+    from ha_boss.discovery.integration_manager import IntegrationDiscovery
 
 logger = logging.getLogger(__name__)
 

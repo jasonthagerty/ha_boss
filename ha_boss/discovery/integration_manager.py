@@ -1,7 +1,8 @@
-"""Integration discovery and management for Home Assistant auto-healing.
+"""Integration discovery: map Home Assistant entities to their integrations.
 
 This module provides functionality to discover and map Home Assistant entities
-to their parent integrations, enabling targeted integration reloads.
+to their parent integrations. Used by the state tracker and the out-of-scope
+audit to group entities by integration.
 """
 
 import json
@@ -201,7 +202,7 @@ class IntegrationDiscovery:
             if domain:
                 # Use domain as a pseudo-entry-id for entities without
                 # explicit integration mapping
-                # This allows basic healing by domain even without full discovery
+                # This allows grouping by domain even without full discovery
                 entry_id = f"domain_{domain}"
 
                 self._entity_to_integration[entity_id] = entry_id

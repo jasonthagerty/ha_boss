@@ -9,7 +9,7 @@ from ha_boss.core.config import Config, HomeAssistantConfig
 from ha_boss.core.database import Integration, init_database
 from ha_boss.core.exceptions import IntegrationDiscoveryError
 from ha_boss.core.ha_client import HomeAssistantClient
-from ha_boss.healing.integration_manager import IntegrationDiscovery
+from ha_boss.discovery.integration_manager import IntegrationDiscovery
 
 
 @pytest.fixture
