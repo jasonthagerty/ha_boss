@@ -97,6 +97,9 @@ data/
 # ...except the HA Sentinel unit, which is a shipped deployment artifact.
 !ha_sentinel/*.service
 
+# Timestamped deployment backups (e.g. config.yaml.bak-20260622-110133)
+*.bak-*
+
 # Temporary summary/report files
 *_SUMMARY.md
 FINAL_*.md
