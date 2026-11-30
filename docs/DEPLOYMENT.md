@@ -73,7 +73,7 @@ services:
     container_name: ha-boss
     restart: unless-stopped
     volumes:
-      - ./data:/app/data
+      - ./data:/data
       - ./config:/app/config
       - ./.env:/app/.env
     environment:
@@ -178,7 +178,7 @@ services:
     container_name: ha-boss-customer-a
     restart: unless-stopped
     volumes:
-      - ./data/customer-a:/app/data
+      - ./data/customer-a:/data
       - ./config/customer-a:/app/config
     environment:
       - HA_URL=http://customer-a.local:8123
@@ -190,7 +190,7 @@ services:
     container_name: ha-boss-customer-b
     restart: unless-stopped
     volumes:
-      - ./data/customer-b:/app/data
+      - ./data/customer-b:/data
       - ./config/customer-b:/app/config
     environment:
       - HA_URL=http://customer-b.local:8123
@@ -202,7 +202,7 @@ services:
     container_name: ha-boss-customer-c
     restart: unless-stopped
     volumes:
-      - ./data/customer-c:/app/data
+      - ./data/customer-c:/data
       - ./config/customer-c:/app/config
     environment:
       - HA_URL=http://customer-c.local:8123
@@ -322,7 +322,7 @@ BACKUP_DIR="/backups/ha-boss/$(date +%Y%m%d)"
 mkdir -p "$BACKUP_DIR"
 
 # Backup database
-docker-compose exec -T haboss sqlite3 /app/data/ha_boss.db ".backup /tmp/backup.db"
+docker-compose exec -T haboss sqlite3 /data/ha_boss.db ".backup /tmp/backup.db"
 docker cp ha-boss:/tmp/backup.db "$BACKUP_DIR/ha_boss.db"
 
 # Backup config
@@ -368,12 +368,12 @@ docker image prune -a
 **SQLite vacuum (reclaim space):**
 
 ```bash
-docker-compose exec haboss sqlite3 /app/data/ha_boss.db "VACUUM;"
+docker-compose exec haboss sqlite3 /data/ha_boss.db "VACUUM;"
 ```
 
 **Check database size:**
 ```bash
-docker-compose exec haboss du -h /app/data/ha_boss.db
+docker-compose exec haboss du -h /data/ha_boss.db
 ```
 
 ---
@@ -389,7 +389,7 @@ docker-compose logs haboss
 
 **Common issues:**
 - ❌ Invalid HA URL/token → Check `.env` file
-- ❌ Permission denied on `/app/data` → Run `sudo chown -R 1000:1000 data`
+- ❌ Permission denied on `/data` → Run `sudo chown -R 1000:1000 data`
 
 ### WebSocket Connection Fails
 
@@ -409,7 +409,7 @@ docker-compose exec haboss haboss status
 **SQLite database growth:**
 ```bash
 # Check database size
-docker-compose exec haboss du -h /app/data/
+docker-compose exec haboss du -h /data/
 
 # Configure retention period
 # config/config.yaml

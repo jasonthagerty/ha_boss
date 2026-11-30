@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### ⚠️ Upgrade note: data path is now `/data`
+
+The database and log now live under `/data` inside the container (the code default all along). `docker-compose.yml` mounts `./data:/data`, the image creates `/data`, and the example configs use `/data/ha_boss.db` and `/data/ha_boss.log`.
+
+**If your deployment uses the old template** (`./data:/app/data` with `/app/data/...` paths in `config.yaml`), change **both together**: the mount to `./data:/data` and `database.path`/`logging.file` to `/data/...`. Changing only one makes HA Boss write its database inside the container, where it is lost on recreate. Deployments already using `./data:/data` with `/data/...` paths need no change.
+
 ### Added
 
 - **Monitor-and-notify mode** (`notifications.on_issue_detected`, default off): alert when an entity is detected unavailable/stale even while auto-healing is disabled, and clear the alert on recovery. Lets HA Boss surface stuck/offline entities without performing any reloads.

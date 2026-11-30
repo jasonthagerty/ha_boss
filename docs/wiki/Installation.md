@@ -726,7 +726,7 @@ docker-compose exec haboss haboss db cleanup --days 30
 ls -lh data/ha_boss.db
 
 # Vacuum database to reclaim space
-docker-compose exec haboss sqlite3 /app/data/ha_boss.db "VACUUM;"
+docker-compose exec haboss sqlite3 /data/ha_boss.db "VACUUM;"
 
 # Reduce monitored entities in config.yaml:
 monitoring:

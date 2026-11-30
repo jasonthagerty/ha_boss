@@ -198,7 +198,7 @@ docker-compose up -d
 docker stats ha-boss
 
 # Access database (for advanced users)
-docker-compose exec haboss sqlite3 /app/data/ha_boss.db
+docker-compose exec haboss sqlite3 /data/ha_boss.db
 ```
 
 ### Troubleshooting Docker Deployment
