@@ -16,11 +16,6 @@ Comprehensive troubleshooting guide for HA Boss covering common issues, diagnost
   - [High Memory Usage](#high-memory-usage)
   - [High CPU Usage](#high-cpu-usage)
   - [Slow Response Times](#slow-response-times)
-- [Healing Issues](#healing-issues)
-  - [Entities Not Being Healed](#entities-not-being-healed)
-  - [Healing Attempts Failing](#healing-attempts-failing)
-  - [Healing Loops](#healing-loops)
-  - [Circuit Breaker Tripped](#circuit-breaker-tripped)
 - [Docker Issues](#docker-issues)
   - [Container Won't Start](#container-wont-start)
   - [Container Keeps Restarting](#container-keeps-restarting)
@@ -60,7 +55,7 @@ docker stats haboss
 docker-compose exec haboss curl http://your-ha-url:8123/api/
 
 # Database information
-docker-compose exec haboss haboss db info
+docker exec ha-boss ls -lh /data/ha_boss.db
 
 # Check running containers
 docker-compose ps
@@ -97,7 +92,7 @@ LOG_LEVEL=DEBUG haboss start --foreground
 
 ```bash
 # Check configured URL
-docker-compose exec haboss haboss config show | grep url
+docker-compose exec haboss grep url /app/config/config.yaml
 
 # Test connectivity from host
 curl http://homeassistant.local:8123/api/
@@ -394,7 +389,7 @@ proxy_send_timeout 3600s;
 docker-compose exec haboss env | grep HA_TOKEN
 
 # Check token in config
-docker-compose exec haboss haboss config show | grep token
+docker-compose exec haboss grep token /app/config/config.yaml
 
 # Test token manually
 curl -H "Authorization: Bearer YOUR_TOKEN" \
@@ -541,12 +536,12 @@ Always the safest solution when in doubt:
 docker stats haboss
 
 # Check database size
-docker exec haboss ls -lh /data/ha_boss.db
+docker exec ha-boss ls -lh /data/ha_boss.db
 
 # Check number of monitored entities
 docker-compose exec haboss haboss status | grep "Monitoring"
 
-# Check pattern data size
+# Check health event count
 docker-compose exec haboss sqlite3 /data/ha_boss.db "SELECT COUNT(*) FROM health_events;"
 ```
 
@@ -586,16 +581,16 @@ docker-compose exec haboss haboss status
 
 ```bash
 # Check current database size
-docker exec haboss ls -lh /data/ha_boss.db
+docker exec ha-boss ls -lh /data/ha_boss.db
 
 # Clean records older than 30 days
-docker-compose exec haboss haboss db cleanup --older-than 30
+docker-compose exec haboss haboss db cleanup --days 30
 
 # Vacuum database to reclaim space
 docker-compose exec haboss sqlite3 /data/ha_boss.db "VACUUM;"
 
 # Verify size reduction
-docker exec haboss ls -lh /data/ha_boss.db
+docker exec ha-boss ls -lh /data/ha_boss.db
 ```
 
 #### 3. Reduce Retention Period
@@ -650,13 +645,13 @@ cat /etc/systemd/system/docker.service.d/override.conf
 docker stats haboss
 
 # Check what's using CPU inside container
-docker exec haboss top
+docker exec ha-boss top
 
 # Check for reconnection loops
 docker-compose logs haboss | grep -c "Reconnecting"
 
 # Check health check frequency
-docker-compose exec haboss haboss config show | grep interval
+docker-compose exec haboss grep interval /app/config/config.yaml
 ```
 
 **Common Causes**:
@@ -700,7 +695,7 @@ Less frequent checks = lower CPU usage.
 ```bash
 # Check for slow queries
 # Enable query logging temporarily
-docker-compose exec haboss haboss config show | grep echo
+docker-compose exec haboss grep echo /app/config/config.yaml
 
 # Edit config/config.yaml
 database:
@@ -727,9 +722,7 @@ database:
 
 **Symptoms**:
 - Slow CLI commands
-- Delayed healing actions
 - Notifications arrive late
-- Dashboard updates slowly
 
 **Diagnostic Commands**:
 
@@ -744,8 +737,8 @@ time docker-compose exec haboss sqlite3 /data/ha_boss.db "SELECT COUNT(*) FROM e
 time curl http://homeassistant.local:8123/api/states
 
 # Check disk I/O
-docker exec haboss df -h
-docker exec haboss iostat  # If available
+docker exec ha-boss df -h
+docker exec ha-boss iostat  # If available
 ```
 
 **Common Causes**:
@@ -767,7 +760,7 @@ docker-compose exec haboss sqlite3 /data/ha_boss.db "VACUUM;"
 docker-compose exec haboss sqlite3 /data/ha_boss.db "ANALYZE;"
 
 # Check database size
-docker exec haboss ls -lh /data/ha_boss.db
+docker exec ha-boss ls -lh /data/ha_boss.db
 
 # If very large (>100MB), reduce retention
 ```
@@ -821,427 +814,6 @@ websocket:
 - Keep database size reasonable
 - Monitor performance trends
 - Use wired network connection
-
----
-
-## Healing Issues
-
-### Entities Not Being Healed
-
-**Symptoms**:
-- Unavailable entities remain unavailable
-- No healing attempts logged
-- Entities detected but not healed
-- Silent failures
-
-**Diagnostic Commands**:
-
-```bash
-# Check healing status
-docker-compose exec haboss haboss status
-
-# Check recent healing actions
-docker-compose exec haboss sqlite3 /data/ha_boss.db \
-  "SELECT * FROM healing_actions ORDER BY attempted_at DESC LIMIT 10;"
-
-# Check if healing enabled
-docker-compose exec haboss haboss config show | grep -A5 healing
-
-# Check circuit breaker status
-docker-compose logs haboss | grep -i "circuit breaker"
-
-# Check cooldown status
-docker-compose logs haboss | grep -i "cooldown"
-```
-
-**Common Causes**:
-1. Healing disabled in config
-2. Circuit breaker tripped
-3. Cooldown period active
-4. Entity excluded from monitoring
-5. Dry-run mode enabled
-
-**Solutions**:
-
-#### 1. Verify Healing Enabled
-
-```bash
-# Check config
-docker-compose exec haboss haboss config show | grep enabled
-
-# Should show:
-# healing:
-#   enabled: true
-```
-
-If disabled, edit `config/config.yaml`:
-
-```yaml
-healing:
-  enabled: true
-```
-
-Restart:
-```bash
-docker-compose restart haboss
-```
-
-#### 2. Check Circuit Breaker
-
-```bash
-# Check logs for circuit breaker messages
-docker-compose logs haboss | grep -i "circuit breaker"
-
-# Example: "Circuit breaker tripped after 10 failures"
-```
-
-Reset by restarting:
-```bash
-docker-compose restart haboss
-```
-
-Or adjust threshold in `config/config.yaml`:
-```yaml
-healing:
-  circuit_breaker_threshold: 20  # Increase from 10
-  circuit_breaker_reset_seconds: 1800  # Reset after 30 min
-```
-
-#### 3. Check Cooldown Period
-
-```bash
-# Check logs
-docker-compose logs haboss | grep -i cooldown
-
-# Example: "Integration 'esphome' in cooldown period"
-```
-
-Wait for cooldown to expire, or reduce in config:
-
-```yaml
-healing:
-  cooldown_seconds: 180  # Reduce from 300 (5 min → 3 min)
-```
-
-#### 4. Verify Entity Monitored
-
-```bash
-# Check if entity is monitored
-docker-compose exec haboss haboss status
-
-# List monitored entities
-docker-compose exec haboss sqlite3 /data/ha_boss.db \
-  "SELECT entity_id FROM entities ORDER BY entity_id;"
-
-# Check if entity excluded
-docker-compose exec haboss haboss config show | grep -A10 exclude
-```
-
-If entity excluded, remove from `exclude` list or add to `include` list.
-
-#### 5. Check Operational Mode
-
-```bash
-# Check mode
-docker-compose exec haboss haboss config show | grep mode
-```
-
-If `mode: "dry_run"`, healing is simulated but not executed.
-
-Change to production:
-```yaml
-mode: "production"
-```
-
-**Prevention**:
-- Monitor healing success rates
-- Review circuit breaker thresholds
-- Check logs regularly
-- Use appropriate cooldown periods
-
----
-
-### Healing Attempts Failing
-
-**Symptoms**:
-- Healing attempted but fails
-- "Integration reload failed" messages
-- Entities remain unavailable after healing
-- Error messages in logs
-
-**Diagnostic Commands**:
-
-```bash
-# Check recent healing failures
-docker-compose exec haboss sqlite3 /data/ha_boss.db \
-  "SELECT * FROM healing_actions WHERE success = 0 ORDER BY attempted_at DESC LIMIT 10;"
-
-# Check specific error messages
-docker-compose logs haboss | grep -A5 "healing.*fail"
-
-# Test manual healing
-docker-compose exec haboss haboss heal sensor.test_entity --dry-run
-
-# Check Home Assistant logs
-docker logs homeassistant | grep -i reload
-```
-
-**Common Causes**:
-1. Integration doesn't support reload
-2. Home Assistant service call failing
-3. Permissions issue
-4. Integration in bad state
-5. Network issues during reload
-
-**Solutions**:
-
-#### 1. Check Integration Compatibility
-
-Not all integrations support reload. Check Home Assistant documentation:
-
-```bash
-# Check if integration supports reload
-# Look in Home Assistant logs
-docker logs homeassistant | grep "reload"
-
-# Some integrations require full restart instead
-```
-
-If integration doesn't support reload:
-- Exclude entities from that integration
-- Manually restart Home Assistant when needed
-
-#### 2. Verify Service Call Permissions
-
-HA Boss needs permission to call `homeassistant.reload_config_entry`:
-
-```bash
-# Test service call manually in HA Developer Tools
-# Services → homeassistant.reload_config_entry
-# This should work with your token
-```
-
-If fails with permission error:
-- Token might have limited permissions
-- Check Home Assistant user account settings
-
-#### 3. Check Integration State
-
-```bash
-# View integration status in Home Assistant
-# Settings → Devices & Services → Integrations
-
-# Check if integration shows errors
-# If yes, fix root cause first before healing can work
-```
-
-Common issues:
-- API key expired
-- Device offline
-- Configuration error
-
-#### 4. Increase Retry Attempts
-
-Some integrations need multiple reload attempts:
-
-```yaml
-healing:
-  max_attempts: 5  # Increase from 3
-  retry_base_delay_seconds: 2.0  # Longer delays
-```
-
-#### 5. Check Service Call Logs
-
-```bash
-# Enable debug logging
-# Edit config/config.yaml
-logging:
-  level: "DEBUG"
-
-# Restart and watch logs
-docker-compose restart haboss
-docker-compose logs -f haboss | grep -i "service call"
-```
-
-**Prevention**:
-- Test healing manually before relying on automation
-- Monitor healing success rates
-- Keep integrations healthy
-- Review HA Boss and Home Assistant logs
-
----
-
-### Healing Loops
-
-**Symptoms**:
-- Same entity healed repeatedly
-- Integration reloaded every few minutes
-- High healing attempt count
-- Circuit breaker tripping frequently
-
-**Diagnostic Commands**:
-
-```bash
-# Check healing frequency
-docker-compose exec haboss sqlite3 /data/ha_boss.db \
-  "SELECT entity_id, COUNT(*) as attempts FROM healing_actions GROUP BY entity_id ORDER BY attempts DESC;"
-
-# Check time between healing attempts
-docker-compose exec haboss sqlite3 /data/ha_boss.db \
-  "SELECT entity_id, attempted_at FROM healing_actions ORDER BY attempted_at DESC LIMIT 20;"
-
-# Check logs for pattern
-docker-compose logs haboss | grep -E "Healing|unavailable" | tail -50
-```
-
-**Common Causes**:
-1. Underlying issue not fixed by reload
-2. Entity becomes unavailable immediately after heal
-3. Grace period too short
-4. Cooldown too short
-5. Integration fundamentally broken
-
-**Solutions**:
-
-#### 1. Increase Grace Period
-
-Give entity more time before marking unavailable:
-
-```yaml
-monitoring:
-  grace_period_seconds: 600  # Increase from 300 (5 min → 10 min)
-```
-
-#### 2. Increase Cooldown
-
-Prevent rapid retry attempts:
-
-```yaml
-healing:
-  cooldown_seconds: 600  # Increase from 300 (5 min → 10 min)
-```
-
-#### 3. Reduce Max Attempts
-
-Limit healing attempts per integration:
-
-```yaml
-healing:
-  max_attempts: 2  # Reduce from 3
-```
-
-#### 4. Exclude Problematic Entity
-
-If specific entity causes loops:
-
-```yaml
-monitoring:
-  exclude:
-    - "sensor.problematic_entity"
-    - "binary_sensor.broken_*"
-```
-
-#### 5. Fix Root Cause
-
-Healing loop indicates underlying issue:
-
-```bash
-# Check entity/integration in Home Assistant
-# Settings → Devices & Services → Integrations
-
-# Common issues:
-# - Device offline permanently
-# - API credentials expired
-# - Integration misconfigured
-# - Network unreachable
-```
-
-Fix the root cause, then re-enable monitoring.
-
-**Prevention**:
-- Start with conservative settings (long grace, cooldown)
-- Monitor healing patterns
-- Fix integration issues promptly
-- Exclude broken integrations
-
----
-
-### Circuit Breaker Tripped
-
-**Symptoms**:
-- "Circuit breaker tripped" in logs
-- Healing stops completely
-- High failure count
-- No healing attempts after threshold
-
-**Diagnostic Commands**:
-
-```bash
-# Check circuit breaker status
-docker-compose logs haboss | grep -i "circuit breaker"
-
-# Check failure count
-docker-compose exec haboss sqlite3 /data/ha_boss.db \
-  "SELECT COUNT(*) FROM healing_actions WHERE success = 0;"
-
-# Check when last failure occurred
-docker-compose exec haboss sqlite3 /data/ha_boss.db \
-  "SELECT MAX(attempted_at) FROM healing_actions WHERE success = 0;"
-```
-
-**Solutions**:
-
-#### 1. Reset Circuit Breaker
-
-Restart HA Boss to reset:
-
-```bash
-docker-compose restart haboss
-```
-
-Circuit breaker resets on restart.
-
-#### 2. Wait for Automatic Reset
-
-Circuit breaker automatically resets after `circuit_breaker_reset_seconds`:
-
-```bash
-# Check reset time
-docker-compose exec haboss haboss config show | grep circuit_breaker_reset
-
-# Default: 3600 seconds (1 hour)
-```
-
-#### 3. Increase Threshold
-
-If hitting limit too easily:
-
-```yaml
-healing:
-  circuit_breaker_threshold: 20  # Increase from 10
-  circuit_breaker_reset_seconds: 1800  # Reset after 30 min
-```
-
-#### 4. Investigate Root Cause
-
-Circuit breaker tripping indicates systemic issues:
-
-```bash
-# Check which integrations failing
-docker-compose exec haboss sqlite3 /data/ha_boss.db \
-  "SELECT entity_id, COUNT(*) as failures FROM healing_actions WHERE success = 0 GROUP BY entity_id;"
-
-# Check error patterns
-docker-compose logs haboss | grep -i error | tail -50
-```
-
-Fix underlying issues before increasing threshold.
-
-**Prevention**:
-- Monitor failure trends
-- Fix integration issues promptly
-- Set appropriate threshold
-- Review logs regularly
 
 ---
 
@@ -1510,10 +1082,10 @@ ls -la ./data
 stat ./data/ha_boss.db
 
 # Check container user
-docker exec haboss id
+docker exec ha-boss id
 
 # Check file permissions in container
-docker exec haboss ls -la /data
+docker exec ha-boss ls -la /data
 ```
 
 **Common Causes**:
@@ -1863,9 +1435,9 @@ DATE=$(date +%Y%m%d_%H%M%S)
 
 mkdir -p "$BACKUP_DIR"
 
-docker exec haboss sqlite3 /data/ha_boss.db ".backup /data/backup.db"
+docker exec ha-boss sqlite3 /data/ha_boss.db ".backup /data/backup.db"
 docker cp haboss:/data/backup.db "$BACKUP_DIR/ha_boss_$DATE.db"
-docker exec haboss rm /data/backup.db
+docker exec ha-boss rm /data/backup.db
 
 # Keep only last 7 backups
 ls -t "$BACKUP_DIR"/ha_boss_*.db | tail -n +8 | xargs rm -f
@@ -1893,13 +1465,11 @@ Run weekly via cron:
 
 ```bash
 # Check database size
-docker exec haboss ls -lh /data/ha_boss.db
+docker exec ha-boss ls -lh /data/ha_boss.db
 
 # Check record counts
 docker-compose exec haboss sqlite3 /data/ha_boss.db <<EOF
 SELECT 'health_events', COUNT(*) FROM health_events
-UNION ALL
-SELECT 'healing_actions', COUNT(*) FROM healing_actions
 UNION ALL
 SELECT 'entities', COUNT(*) FROM entities;
 EOF
@@ -1909,7 +1479,7 @@ docker-compose exec haboss sqlite3 /data/ha_boss.db \
   "SELECT MIN(detected_at) FROM health_events;"
 
 # Check retention setting
-docker-compose exec haboss haboss config show | grep retention
+docker-compose exec haboss grep retention /app/config/config.yaml
 ```
 
 **Expected Sizes**:
@@ -1926,13 +1496,13 @@ If significantly larger, investigate.
 
 ```bash
 # Clean records older than 30 days
-docker-compose exec haboss haboss db cleanup --older-than 30
+docker-compose exec haboss haboss db cleanup --days 30
 
 # Vacuum database to reclaim space
 docker-compose exec haboss sqlite3 /data/ha_boss.db "VACUUM;"
 
 # Check new size
-docker exec haboss ls -lh /data/ha_boss.db
+docker exec ha-boss ls -lh /data/ha_boss.db
 ```
 
 #### 2. Reduce Retention Period
@@ -1965,7 +1535,7 @@ For very large databases:
 
 ```bash
 # Clean all but last 7 days
-docker-compose exec haboss haboss db cleanup --older-than 7
+docker-compose exec haboss haboss db cleanup --days 7
 
 # Vacuum
 docker-compose exec haboss sqlite3 /data/ha_boss.db "VACUUM;"
@@ -2004,8 +1574,8 @@ docker-compose up -d
 #!/bin/bash
 # check_db_size.sh
 
-SIZE=$(docker exec haboss stat -f%z /data/ha_boss.db 2>/dev/null || \
-       docker exec haboss stat -c%s /data/ha_boss.db)
+SIZE=$(docker exec ha-boss stat -f%z /data/ha_boss.db 2>/dev/null || \
+       docker exec ha-boss stat -c%s /data/ha_boss.db)
 SIZE_MB=$((SIZE / 1024 / 1024))
 
 echo "Database size: ${SIZE_MB}MB"
@@ -2110,16 +1680,16 @@ docker-compose up -d
 **Symptoms**:
 - Changes to config.yaml not taking effect
 - Settings reverting to defaults
-- Wrong values displayed in `haboss config show`
+- Wrong values shown by `haboss config validate`
 
 **Diagnostic Commands**:
 
 ```bash
 # Check config file location
-docker exec haboss ls -la /config/
+docker exec ha-boss ls -la /app/config/
 
 # Verify config file content
-docker exec haboss cat /config/config.yaml
+docker exec ha-boss cat /app/config/config.yaml
 
 # Check environment variables
 docker-compose exec haboss env | grep -E "HA_|LOG_|MODE"
@@ -2128,7 +1698,7 @@ docker-compose exec haboss env | grep -E "HA_|LOG_|MODE"
 docker-compose exec haboss haboss config validate
 
 # Show loaded configuration
-docker-compose exec haboss haboss config show
+docker-compose exec haboss cat /app/config/config.yaml
 ```
 
 **Solutions**:
@@ -2176,7 +1746,7 @@ chmod 644 ./config/config.yaml
 # Check for YAML syntax errors
 docker-compose exec haboss python3 -c "
 import yaml
-with open('/config/config.yaml') as f:
+with open('/app/config/config.yaml') as f:
     yaml.safe_load(f)
 print('YAML syntax valid')
 "
@@ -2198,7 +1768,7 @@ Environment variables override config file:
 
 ```bash
 # Check what's overriding
-docker-compose exec haboss env | grep -E "HA_|MONITORING_|HEALING_"
+docker-compose exec haboss env | grep -E "HA_|MONITORING_"
 ```
 
 **Prevention**:
@@ -2428,7 +1998,7 @@ docker-compose logs --since 2024-01-01T00:00:00 haboss
 
 # Search logs
 docker-compose logs haboss | grep -i error
-docker-compose logs haboss | grep -E "heal|unavailable"
+docker-compose logs haboss | grep -i "unavailable"
 ```
 
 ### Log Levels
@@ -2454,7 +2024,6 @@ docker-compose logs -f haboss
 ```
 INFO: Connected to Home Assistant 2024.11.1
 INFO: Monitoring 150 entities
-INFO: Auto-healing enabled
 INFO: WebSocket connection established
 ```
 
@@ -2472,27 +2041,12 @@ ERROR: 401 Unauthorized
 ERROR: Invalid token
 ```
 
-**Healing Activity**:
-```
-INFO: Entity sensor.temp became unavailable
-INFO: Attempting to heal integration 'esphome' (attempt 1/3)
-INFO: Successfully healed integration 'esphome'
-# or
-WARNING: Healing failed for integration 'esphome' (attempt 1/3)
-```
-
 **WebSocket Activity**:
 ```
 INFO: WebSocket connection established
 INFO: Subscribed to state_changed events
 WARNING: WebSocket connection lost, reconnecting...
 INFO: WebSocket reconnected
-```
-
-**Circuit Breaker**:
-```
-WARNING: Circuit breaker tripped after 10 failures
-INFO: Circuit breaker reset
 ```
 
 ### Analyzing JSON Logs
@@ -2517,18 +2071,18 @@ docker-compose logs haboss | jq -r '.message'
 
 ```bash
 # View log file (inside container)
-docker exec haboss tail -f /data/ha_boss.log
+docker exec ha-boss tail -f /data/ha_boss.log
 
 # Copy log file to host
 docker cp haboss:/data/ha_boss.log ./ha_boss.log
 
 # View all log files (with rotation)
-docker exec haboss ls -lh /data/*.log*
+docker exec ha-boss ls -lh /data/*.log*
 ```
 
 ### Troubleshooting with Logs
 
-**Problem**: Why entity not being healed?
+**Problem**: Why wasn't I notified about an entity?
 
 ```bash
 # Search for entity mentions
@@ -2536,9 +2090,8 @@ docker-compose logs haboss | grep "sensor.temp_bedroom"
 
 # Look for:
 # - Entity detected as unavailable?
-# - Healing attempted?
-# - Cooldown active?
-# - Circuit breaker?
+# - Still within the grace period?
+# - Entity out of scope (not referenced by any automation/scene/script)?
 ```
 
 **Problem**: Why high CPU usage?
@@ -2560,7 +2113,7 @@ Check log rotation settings:
 
 ```bash
 # View current logs
-docker exec haboss ls -lh /data/*.log*
+docker exec ha-boss ls -lh /data/*.log*
 
 # Shows:
 # ha_boss.log      (current)
@@ -2602,7 +2155,7 @@ Gather this information:
 2. **Configuration** (sanitized):
    ```bash
    # Remove secrets first!
-   docker-compose exec haboss haboss config show | sed 's/eyJ.*/[REDACTED]/'
+   docker-compose exec haboss cat /app/config/config.yaml | sed 's/eyJ.*/[REDACTED]/'
    ```
 
 3. **Recent Logs**:
@@ -2658,16 +2211,15 @@ docker-compose ps > "$BUNDLE_DIR/container_status.txt"
 docker stats haboss --no-stream > "$BUNDLE_DIR/resource_usage.txt"
 
 # Configuration (sanitized)
-docker-compose exec haboss haboss config show | \
-  sed 's/eyJ.*/[REDACTED]/' | \
-  sed 's/sk-ant-.*/[REDACTED]/' \
+docker-compose exec haboss cat /app/config/config.yaml | \
+  sed 's/eyJ.*/[REDACTED]/' \
   > "$BUNDLE_DIR/config_sanitized.txt"
 
 # Logs
 docker-compose logs --tail=500 haboss > "$BUNDLE_DIR/logs.txt"
 
 # Database info
-docker-compose exec haboss haboss db info > "$BUNDLE_DIR/database_info.txt"
+docker exec ha-boss ls -lh /data/ha_boss.db > "$BUNDLE_DIR/database_info.txt"
 
 # Network info
 docker network inspect haboss_default > "$BUNDLE_DIR/network_info.json"

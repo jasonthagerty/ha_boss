@@ -57,15 +57,7 @@ monitoring:
   stale_threshold_seconds: 3600
   snapshot_interval_seconds: 300
 
-healing:
-  enabled: true
-  max_attempts: 3
-  cooldown_seconds: 300
-  circuit_breaker_threshold: 10
-  circuit_breaker_reset_seconds: 3600
-
 notifications:
-  on_healing_failure: true
   ha_service: "persistent_notification.create"
 
 mode: "production"
@@ -91,13 +83,3 @@ rest:
   timeout_seconds: 10
   retry_attempts: 3
   retry_base_delay_seconds: 1.0
-
-api:
-  enabled: true
-  host: "0.0.0.0"
-  port: 8000
-  cors_enabled: true
-  cors_origins:
-    - "*"
-  auth_enabled: false
-  api_keys: []

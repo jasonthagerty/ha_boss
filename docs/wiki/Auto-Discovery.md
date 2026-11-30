@@ -15,7 +15,7 @@ The system builds a **monitored entity set** by combining auto-discovered entiti
 
 ### 1. Discovery Process
 
-When HA Boss starts (or when manually triggered), it:
+When HA Boss starts, it:
 
 1. **Fetches** all automations, scenes, and scripts from Home Assistant
 2. **Filters** disabled automations (optional, enabled by default)
@@ -60,8 +60,6 @@ Entity → Scenes (which scenes control this entity?)
 Entity → Scripts (which scripts reference this entity?)
 Entity → Integration (which integration provides this entity?)
 ```
-
-This enables powerful reverse-lookup queries via the API.
 
 ## Configuration
 
@@ -153,137 +151,6 @@ Background task refreshes discovery every hour (configurable via `refresh_interv
 When you reload automations/scenes/scripts in Home Assistant, HA Boss detects the event and triggers discovery.
 
 **Example**: After editing an automation in the HA UI and clicking "Reload Automations", discovery automatically runs.
-
-### 4. Manual (API)
-Trigger on-demand via REST API:
-
-```bash
-curl -X POST http://localhost:8000/api/discovery/refresh \
-  -H "Content-Type: application/json" \
-  -d '{"trigger_source": "user_action"}'
-```
-
-## REST API
-
-### Discovery Endpoints
-
-#### `POST /api/discovery/refresh`
-Trigger manual discovery refresh.
-
-**Request**:
-```json
-{
-  "trigger_source": "user_action"
-}
-```
-
-**Response**:
-```json
-{
-  "success": true,
-  "automations_found": 45,
-  "scenes_found": 12,
-  "scripts_found": 8,
-  "entities_discovered": 127,
-  "duration_seconds": 2.3,
-  "timestamp": "2024-01-15T10:30:00Z"
-}
-```
-
-#### `GET /api/discovery/stats`
-Get current discovery statistics.
-
-**Response**:
-```json
-{
-  "auto_discovery_enabled": true,
-  "total_automations": 45,
-  "enabled_automations": 42,
-  "total_scenes": 12,
-  "total_scripts": 8,
-  "total_entities": 127,
-  "monitored_entities": 115,
-  "last_refresh": "2024-01-15T10:30:00Z",
-  "next_refresh": "2024-01-15T11:30:00Z",
-  "refresh_interval_seconds": 3600
-}
-```
-
-#### `GET /api/automations`
-List all discovered automations.
-
-**Query Parameters**:
-- `state` (optional): Filter by state (`on` or `off`)
-- `limit`: Max results (default: 100, max: 1000)
-- `offset`: Pagination offset (default: 0)
-
-**Response**:
-```json
-[
-  {
-    "entity_id": "automation.bedroom_lights",
-    "friendly_name": "Bedroom Motion Lights",
-    "state": "on",
-    "entity_count": 5,
-    "discovered_at": "2024-01-15T10:30:00Z"
-  }
-]
-```
-
-#### `GET /api/automations/{automation_id}`
-Get detailed automation information with entities.
-
-**Response**:
-```json
-{
-  "entity_id": "automation.bedroom_lights",
-  "friendly_name": "Bedroom Motion Lights",
-  "state": "on",
-  "mode": "single",
-  "discovered_at": "2024-01-15T10:30:00Z",
-  "last_seen": "2024-01-15T10:30:00Z",
-  "entities": {
-    "trigger": ["binary_sensor.bedroom_motion"],
-    "condition": ["sun.sun"],
-    "action": ["light.bedroom", "light.bedroom_accent"]
-  },
-  "entity_count": 4
-}
-```
-
-#### `GET /api/entities/{entity_id}/usage`
-Reverse lookup: Find all automations/scenes/scripts using an entity.
-
-**Response**:
-```json
-{
-  "entity_id": "light.bedroom",
-  "automations": [
-    {
-      "id": "automation.bedroom_lights",
-      "friendly_name": "Bedroom Motion Lights",
-      "type": "automation",
-      "relationship_type": "action"
-    },
-    {
-      "id": "automation.good_night",
-      "friendly_name": "Good Night Routine",
-      "type": "automation",
-      "relationship_type": "action"
-    }
-  ],
-  "scenes": [
-    {
-      "id": "scene.movie_time",
-      "friendly_name": "Movie Time",
-      "type": "scene",
-      "relationship_type": null
-    }
-  ],
-  "scripts": [],
-  "total_usage": 3
-}
-```
 
 ## Use Cases
 
@@ -387,7 +254,7 @@ See [Database Migrations](Database-Migrations.md) for schema details.
 1. Check if the automation is enabled (disabled automations are skipped by default)
 2. Verify entity is referenced in automation config (triggers, conditions, or actions)
 3. Enable debug logging: `logging.level: DEBUG`
-4. Manually trigger refresh: `POST /api/discovery/refresh`
+4. Restart HA Boss to force a fresh discovery run
 
 ### Too Many Entities Monitored
 
@@ -420,9 +287,8 @@ monitoring:
 **Problem**: Discovery doesn't refresh when reloading automations.
 
 **Solutions**:
-1. Check WebSocket connection: `GET /api/health`
+1. Check the Home Assistant connection (`haboss status`) and the logs for WebSocket connect/subscribe errors — reload events arrive over the WebSocket
 2. Verify refresh setting: `refresh_on_automation_reload: true`
-3. Check logs for WebSocket subscription errors
 
 ## Best Practices
 
@@ -444,15 +310,6 @@ Use entity overrides for critical sensors that need faster alerts:
 entity_overrides:
   "binary_sensor.smoke_detector":
     grace_period_seconds: 30
-```
-
-### 4. Review Discovery Stats
-Periodically check `GET /api/discovery/stats` to understand what's being monitored.
-
-### 5. Use Reverse Lookup
-Before deleting an automation, check entity usage:
-```bash
-GET /api/entities/light.bedroom/usage
 ```
 
 ## Migration from Manual Config
@@ -484,11 +341,9 @@ monitoring:
 - ✅ No manual maintenance
 - ✅ Automatically updates when automations change
 - ✅ Only monitors entities actually in use
-- ✅ Shows relationships via API
 
 ## Related Documentation
 
 - [Configuration Guide](Configuration.md)
-- [REST API Reference](REST-API.md)
 - [Database Migrations](../DATABASE_MIGRATIONS.md)
 - [Troubleshooting](Troubleshooting.md)

@@ -39,9 +39,7 @@ body:
       description: Which component would this feature affect?
       options:
         - Monitoring (WebSocket, health checks, state tracking)
-        - Healing (integration reload, strategies, cooldowns)
-        - Automation (generation, analysis, optimization)
-        - Pattern Analysis (reliability, failure tracking, metrics)
+        - Auto-discovery (scoping, refresh)
         - CLI (new commands, output formats)
         - Configuration (new options, validation)
         - Notifications (new channels, templates)

@@ -9,7 +9,6 @@ Complete configuration reference for HA Boss, covering all settings, environment
 - [Configuration Sections](#configuration-sections)
   - [Home Assistant](#home-assistant)
   - [Monitoring](#monitoring)
-  - [Healing](#healing)
   - [Notifications](#notifications)
   - [Database](#database)
   - [Logging](#logging)
@@ -73,8 +72,8 @@ You can also specify a custom path:
 # Via environment variable
 export CONFIG_PATH=/path/to/config.yaml
 
-# Via command line (if supported)
-haboss --config /path/to/config.yaml
+# Via command line
+haboss start --config /path/to/config.yaml
 ```
 
 ### Environment File Location
@@ -103,14 +102,27 @@ Connection settings for your Home Assistant instance.
 
 | Setting | Type | Required | Default | Description |
 |---------|------|----------|---------|-------------|
-| `url` | string | Yes | - | Home Assistant instance URL |
-| `token` | string | Yes | - | Long-lived access token |
+| `url` | string | Yes (legacy) | - | Home Assistant instance URL (deprecated; converted to a single instance named `default`) |
+| `token` | string | Yes (legacy) | - | Long-lived access token (deprecated; see `instances`) |
+| `instances` | list | No | `[]` | Home Assistant instances to monitor (each has `instance_id`, `url`, `token`) |
 
 **Example**:
 ```yaml
 home_assistant:
   url: "http://homeassistant.local:8123"
   token: "${HA_TOKEN}"  # Load from environment variable
+```
+
+**Multiple instances**:
+```yaml
+home_assistant:
+  instances:
+    - instance_id: "home"
+      url: "http://homeassistant.local:8123"
+      token: "${HA_TOKEN}"
+    - instance_id: "cabin"
+      url: "http://cabin.local:8123"
+      token: "${CABIN_HA_TOKEN}"
 ```
 
 **Environment Variables**:
@@ -135,8 +147,9 @@ Entity monitoring configuration for state tracking and health checks.
 
 | Setting | Type | Default | Range | Description |
 |---------|------|---------|-------|-------------|
-| `include` | list[string] | `[]` | - | Entity patterns to monitor (empty = all) |
+| `include` | list[string] | `[]` | - | Entity patterns to add to the auto-discovered set (see [Auto-Discovery](Auto-Discovery)) |
 | `exclude` | list[string] | See below | - | Entity patterns to exclude |
+| `unavailable_ok` | list[string] | `[]` | - | Entity patterns for which `unavailable` is normal (e.g. a TV that reports unavailable when off) |
 | `grace_period_seconds` | integer | `300` | ≥ 0 | Grace period before entity considered unavailable |
 | `stale_threshold_seconds` | integer | `3600` | ≥ 0 | Threshold for stale entities (no updates) |
 | `snapshot_interval_seconds` | integer | `300` | ≥ 60 | REST API snapshot interval for validation |
@@ -155,7 +168,7 @@ monitoring:
 **Example with Targeted Monitoring**:
 ```yaml
 monitoring:
-  # Only monitor specific domains
+  # Add these entities on top of auto-discovery
   include:
     - "light.*"
     - "switch.*"
@@ -193,91 +206,27 @@ monitoring:
 - Examples: `sensor.temp_*`, `light.*`, `binary_sensor.door_*`
 
 **Performance Notes**:
-- Empty `include` list monitors **all entities** (can be hundreds)
-- Use `include` to reduce monitoring overhead
+- Monitoring is scoped by auto-discovery to entities used in automations/scenes/scripts
+- Use `exclude` to reduce monitoring overhead
 - Lower intervals increase CPU/network usage
 - Typical setup monitors 50-200 entities
 
 ---
 
-### Healing
-
-Auto-healing configuration for integration reload and failure recovery.
-
-| Setting | Type | Default | Range | Description |
-|---------|------|---------|-------|-------------|
-| `enabled` | boolean | `true` | - | Enable auto-healing |
-| `max_attempts` | integer | `3` | 1-10 | Max healing attempts per integration |
-| `cooldown_seconds` | integer | `300` | ≥ 0 | Cooldown between attempts |
-| `circuit_breaker_threshold` | integer | `10` | ≥ 1 | Stop trying after N total failures |
-| `circuit_breaker_reset_seconds` | integer | `3600` | ≥ 0 | Reset circuit breaker after this time |
-
-**Example**:
-```yaml
-healing:
-  enabled: true
-  max_attempts: 3
-  cooldown_seconds: 300  # 5 minutes
-  circuit_breaker_threshold: 10
-  circuit_breaker_reset_seconds: 3600  # 1 hour
-```
-
-**Aggressive Healing** (faster retries):
-```yaml
-healing:
-  enabled: true
-  max_attempts: 5
-  cooldown_seconds: 120  # 2 minutes
-  circuit_breaker_threshold: 15
-  circuit_breaker_reset_seconds: 1800  # 30 minutes
-```
-
-**Conservative Healing** (slower, fewer retries):
-```yaml
-healing:
-  enabled: true
-  max_attempts: 2
-  cooldown_seconds: 600  # 10 minutes
-  circuit_breaker_threshold: 5
-  circuit_breaker_reset_seconds: 7200  # 2 hours
-```
-
-**Environment Variables**:
-- `HEALING__ENABLED`
-- `HEALING__MAX_ATTEMPTS`
-- `HEALING__COOLDOWN_SECONDS`
-- `HEALING__CIRCUIT_BREAKER_THRESHOLD`
-- `HEALING__CIRCUIT_BREAKER_RESET_SECONDS`
-
-**Healing Strategy**:
-1. Wait for grace period after entity becomes unavailable
-2. Attempt integration reload (via HA service call)
-3. Wait for cooldown period between attempts
-4. Stop after `max_attempts` reached
-5. Trigger circuit breaker after `circuit_breaker_threshold` total failures
-6. Reset circuit breaker after `circuit_breaker_reset_seconds` with no failures
-
-**Safety Features**:
-- Respects cooldown to prevent rapid retry loops
-- Circuit breaker prevents infinite retry cycles
-- Escalates to notification when healing exhausted
-- Dry-run mode available for testing (see [Operational Modes](#operational-modes))
-
----
-
 ### Notifications
 
-Notification delivery configuration for alerts and reports.
+Notification delivery configuration for alerts.
 
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
-| `on_healing_failure` | boolean | `true` | Notify when healing fails |
+| `on_issue_detected` | boolean | `true` | Notify when a monitored entity goes unavailable, unknown, or stale |
+| `mobile_push_services` | list[string] | `[]` | `notify` services (e.g. `notify.mobile_app_your_phone`) to also send mobile push alerts to; empty = disabled |
 | `ha_service` | string | `"persistent_notification.create"` | Home Assistant notification service |
 
 **Example**:
 ```yaml
 notifications:
-  on_healing_failure: true
+  on_issue_detected: true
   ha_service: "persistent_notification.create"
 ```
 
@@ -297,14 +246,14 @@ notifications:
 ```
 
 **Environment Variables**:
-- `NOTIFICATIONS__ON_HEALING_FAILURE`
+- `NOTIFICATIONS__ON_ISSUE_DETECTED`
 - `NOTIFICATIONS__HA_SERVICE`
 
 ---
 
 ### Database
 
-SQLite database configuration for state history and pattern storage.
+SQLite database configuration for state history.
 
 | Setting | Type | Default | Range | Description |
 |---------|------|---------|-------|-------------|
@@ -343,21 +292,16 @@ volumes:
 |-------|---------|-----------|
 | `entities` | Entity metadata and current state | Permanent |
 | `health_events` | Health check results and state changes | Per `retention_days` |
-| `healing_actions` | Healing attempts and outcomes | Per `retention_days` |
-| `integration_patterns` | Reliability patterns and statistics | Per `retention_days` |
 
 **Database Maintenance**:
 
-Automatic cleanup runs daily at 02:00 to remove records older than `retention_days`:
+Automatic cleanup runs once per day to remove records older than `retention_days`:
 ```bash
 # Manual cleanup
-haboss db clean --older-than 30
+haboss db cleanup --days 30
 
-# Vacuum database (reclaim space)
-haboss db vacuum
-
-# Database statistics
-haboss db stats
+# Preview without deleting
+haboss db cleanup --days 30 --dry-run
 ```
 
 **Database Location Recommendations**:
@@ -371,7 +315,7 @@ haboss db stats
 
 ```bash
 # Backup database (while HA Boss running)
-docker exec haboss sqlite3 /data/ha_boss.db ".backup /data/ha_boss_backup.db"
+docker exec ha-boss sqlite3 /data/ha_boss.db ".backup /data/ha_boss_backup.db"
 
 # Copy backup to host
 docker cp haboss:/data/ha_boss_backup.db ./backup/
@@ -427,9 +371,9 @@ logging:
 | Level | Use Case | Typical Output |
 |-------|----------|----------------|
 | `DEBUG` | Development, troubleshooting | All messages including variable values |
-| `INFO` | Normal operation | Startup, healing actions, state changes |
+| `INFO` | Normal operation | Startup, detected issues, state changes |
 | `WARNING` | Potential issues | Configuration warnings, retry attempts |
-| `ERROR` | Recoverable errors | Failed API calls, integration reload failures |
+| `ERROR` | Recoverable errors | Failed API calls, notification failures |
 | `CRITICAL` | Unrecoverable errors | Database corruption, configuration errors |
 
 **Log Formats**:
@@ -437,13 +381,11 @@ logging:
 **Text** (human-readable):
 ```
 2024-11-30 10:15:23 INFO [ha_boss.monitoring] Entity sensor.temp_bedroom became unavailable
-2024-11-30 10:20:23 INFO [ha_boss.healing] Successfully healed integration 'esphome' (attempt 1/3)
 ```
 
 **JSON** (machine-parseable):
 ```json
 {"timestamp": "2024-11-30T10:15:23Z", "level": "INFO", "logger": "ha_boss.monitoring", "message": "Entity sensor.temp_bedroom became unavailable", "entity_id": "sensor.temp_bedroom"}
-{"timestamp": "2024-11-30T10:20:23Z", "level": "INFO", "logger": "ha_boss.healing", "message": "Successfully healed integration", "integration": "esphome", "attempt": 1, "max_attempts": 3}
 ```
 
 **Log Rotation**:
@@ -464,13 +406,13 @@ Logs automatically rotate when reaching `max_size_mb`:
 docker-compose logs -f haboss
 
 # File logs
-docker exec haboss tail -f /data/ha_boss.log
+docker exec ha-boss tail -f /data/ha_boss.log
 
 # Search logs
-docker exec haboss grep "ERROR" /data/ha_boss.log
+docker exec ha-boss grep "ERROR" /data/ha_boss.log
 
 # View JSON logs
-docker exec haboss cat /data/ha_boss.log | jq '.'
+docker exec ha-boss cat /data/ha_boss.log | jq '.'
 ```
 
 ---
@@ -584,7 +526,7 @@ Retry delays increase exponentially:
 |----------|---------|-----------|
 | `GET /api/states` | Fetch all entity states | Per `snapshot_interval_seconds` |
 | `GET /api/states/<entity_id>` | Fetch specific entity | On-demand |
-| `POST /api/services/<domain>/<service>` | Call services (e.g., reload) | On healing |
+| `POST /api/services/<domain>/<service>` | Send notifications (e.g., `persistent_notification.create`) | On issue |
 | `GET /api/history/period/<timestamp>` | Replay missed events | On reconnect |
 
 ---
@@ -634,12 +576,7 @@ TEST_HA_TOKEN=test_token
 | `MONITORING__STALE_THRESHOLD_SECONDS` | `monitoring.stale_threshold_seconds` | integer | `3600` |
 | `MONITORING__SNAPSHOT_INTERVAL_SECONDS` | `monitoring.snapshot_interval_seconds` | integer | `300` |
 | `MONITORING__HEALTH_CHECK_INTERVAL_SECONDS` | `monitoring.health_check_interval_seconds` | integer | `60` |
-| `HEALING__ENABLED` | `healing.enabled` | boolean | `true` |
-| `HEALING__MAX_ATTEMPTS` | `healing.max_attempts` | integer | `3` |
-| `HEALING__COOLDOWN_SECONDS` | `healing.cooldown_seconds` | integer | `300` |
-| `HEALING__CIRCUIT_BREAKER_THRESHOLD` | `healing.circuit_breaker_threshold` | integer | `10` |
-| `HEALING__CIRCUIT_BREAKER_RESET_SECONDS` | `healing.circuit_breaker_reset_seconds` | integer | `3600` |
-| `NOTIFICATIONS__ON_HEALING_FAILURE` | `notifications.on_healing_failure` | boolean | `true` |
+| `NOTIFICATIONS__ON_ISSUE_DETECTED` | `notifications.on_issue_detected` | boolean | `true` |
 | `NOTIFICATIONS__HA_SERVICE` | `notifications.ha_service` | string | `persistent_notification.create` |
 | `LOG_LEVEL` or `LOGGING__LEVEL` | `logging.level` | string | `INFO` |
 | `LOGGING__FORMAT` | `logging.format` | string | `json` |
@@ -675,15 +612,15 @@ If environment variable is not set, the placeholder is kept and validation will 
 
 HA Boss supports three operational modes controlled by the `mode` setting.
 
-| Mode | Description | Healing | Service Calls | Use Case |
-|------|-------------|---------|---------------|----------|
-| `production` | Full operation | Enabled | Executed | Normal deployment |
-| `dry_run` | Test mode | Simulated | Logged only | Testing configuration |
-| `testing` | Unit tests | Disabled | Mocked | Automated testing |
+| Mode | Description | Notifications | Use Case |
+|------|-------------|---------------|----------|
+| `production` | Full operation | Sent | Normal deployment |
+| `dry_run` | Test mode | Logged only | Testing configuration |
+| `testing` | Like production | Sent | Running against a test HA instance |
 
 ### Production Mode
 
-Full operation with auto-healing enabled.
+Full operation.
 
 ```yaml
 mode: "production"
@@ -696,8 +633,6 @@ MODE=production
 
 **Behavior**:
 - Monitors all configured entities
-- Performs auto-healing when issues detected
-- Executes Home Assistant service calls
 - Sends real notifications
 - All features enabled
 
@@ -721,7 +656,6 @@ MODE=dry_run
 **Behavior**:
 - Monitors entities (real)
 - Detects issues (real)
-- Simulates healing (no service calls)
 - Logs actions that would be taken
 - No notifications sent
 
@@ -733,7 +667,6 @@ MODE=dry_run
 
 **Example dry-run log output**:
 ```
-INFO: [DRY-RUN] Would reload integration 'esphome' for entity sensor.temp_bedroom
 INFO: [DRY-RUN] Would send notification: "HA Boss Alert - Entity unavailable"
 ```
 
@@ -741,19 +674,14 @@ INFO: [DRY-RUN] Would send notification: "HA Boss Alert - Entity unavailable"
 
 ### Testing Mode
 
-Internal mode for unit tests and CI/CD.
+Behaves exactly like production (notifications are sent); the label just marks
+the deployment as pointed at a test Home Assistant instance.
 
 ```yaml
 mode: "testing"
 ```
 
-**Behavior**:
-- Uses in-memory database
-- Mocks Home Assistant API calls
-- Disables all external communication
-- Fast execution for test suites
-
-**Use when**: Running automated tests (handled by test framework).
+**Use when**: Running HA Boss against a test/staging Home Assistant instance.
 
 ---
 
@@ -788,15 +716,8 @@ monitoring:
   stale_threshold_seconds: 3600  # 1 hour
   health_check_interval_seconds: 60  # 1 minute
 
-healing:
-  enabled: true
-  max_attempts: 3
-  cooldown_seconds: 300  # 5 minutes
-  circuit_breaker_threshold: 10
-  circuit_breaker_reset_seconds: 3600  # 1 hour
-
 notifications:
-  on_healing_failure: true
+  on_issue_detected: true
 
 logging:
   level: "INFO"
@@ -820,7 +741,7 @@ home_assistant:
   token: "${HA_TOKEN}"
 
 monitoring:
-  # Monitor only critical integrations
+  # Also monitor these entities (in addition to auto-discovery)
   include:
     - "light.*"
     - "switch.*"
@@ -838,15 +759,8 @@ monitoring:
   grace_period_seconds: 180  # Faster response
   health_check_interval_seconds: 30
 
-healing:
-  enabled: true
-  max_attempts: 5  # More aggressive
-  cooldown_seconds: 120
-  circuit_breaker_threshold: 15
-  circuit_breaker_reset_seconds: 1800
-
 notifications:
-  on_healing_failure: true
+  on_issue_detected: true
   ha_service: "notify.mobile_app"  # Mobile notifications
 
 logging:
@@ -885,13 +799,8 @@ monitoring:
   grace_period_seconds: 60  # Faster for testing
   health_check_interval_seconds: 30
 
-healing:
-  enabled: true
-  max_attempts: 2
-  cooldown_seconds: 60  # Short cooldown
-
 notifications:
-  on_healing_failure: true
+  on_issue_detected: true
 
 logging:
   level: "DEBUG"  # Verbose logging
@@ -962,14 +871,8 @@ HA Boss validates configuration at startup using Pydantic. Invalid configuration
 # Validate configuration file
 haboss config validate
 
-# Validate and show loaded configuration
-haboss config show
-
 # Validate specific config file
 haboss config validate --config /path/to/config.yaml
-
-# Check environment variables
-haboss config env
 ```
 
 ### Common Validation Errors
@@ -1033,16 +936,14 @@ ConfigurationError: HA_TOKEN environment variable is not set
 
 ### Performance
 
-1. **Target monitoring**: Use `include` to monitor only critical entities
+1. **Target monitoring**: Use `exclude` to drop noisy entities
 2. **Adjust intervals**: Balance responsiveness vs. resource usage
 3. **Monitor resource usage**: Check CPU, RAM, disk I/O regularly
 
 ### Reliability
 
-1. **Enable healing**: Set `healing.enabled: true` (default)
-2. **Conservative circuit breaker**: Prevent infinite retry loops
-3. **Appropriate grace periods**: Avoid false positives from brief outages
-4. **Enable notifications**: Stay informed of issues
+1. **Appropriate grace periods**: Avoid false positives from brief outages
+2. **Enable notifications**: Stay informed of issues
 
 ### Maintenance
 
@@ -1057,8 +958,7 @@ ConfigurationError: HA_TOKEN environment variable is not set
 1. **Start with dry-run**: Test configuration safely with `mode: dry_run`
 2. **Validate before deploy**: Run `haboss config validate`
 3. **Monitor logs**: Check for errors after configuration changes
-4. **Test healing manually**: Use CLI to trigger test heals
-5. **Verify notifications**: Ensure alerts reach you
+4. **Verify notifications**: Ensure alerts reach you
 
 ---
 
@@ -1074,13 +974,13 @@ ConfigurationError: HA_TOKEN environment variable is not set
 docker-compose restart haboss
 
 # Check config file location
-docker exec haboss ls -la /config/
+docker exec ha-boss ls -la /config/
 
 # Validate configuration
-docker exec haboss haboss config validate
+docker exec ha-boss haboss config validate
 
 # Check environment variables
-docker exec haboss env | grep HA_
+docker exec ha-boss env | grep HA_
 ```
 
 ### Environment Variables Not Working
@@ -1091,7 +991,7 @@ docker exec haboss env | grep HA_
 - Restart container after `.env` changes
 - Check `.env` syntax (no spaces around `=`)
 - Use correct nested delimiter (`__` not `.`)
-- Verify environment loaded: `docker exec haboss env`
+- Verify environment loaded: `docker exec ha-boss env`
 
 ### Invalid Configuration Error
 
@@ -1114,10 +1014,10 @@ docker exec haboss env | grep HA_
 curl http://homeassistant.local:8123/api/
 
 # Test from HA Boss container
-docker exec haboss curl http://homeassistant.local:8123/api/
+docker exec ha-boss curl http://homeassistant.local:8123/api/
 
 # Check HA URL in config
-docker exec haboss haboss config show | grep url
+docker exec ha-boss grep url /app/config/config.yaml
 
 # Verify HA is running
 docker ps | grep homeassistant
@@ -1147,7 +1047,7 @@ docker ps | grep homeassistant
 - WebSocket reconnection loop
 
 **Solutions**:
-1. Use `include` patterns to reduce monitored entities
+1. Use `exclude` patterns to reduce monitored entities
 2. Increase `health_check_interval_seconds`
 3. Check logs for reconnection issues
 
@@ -1158,19 +1058,16 @@ docker ps | grep homeassistant
 **Solutions**:
 ```bash
 # Check database size
-docker exec haboss ls -lh /data/ha_boss.db
+docker exec ha-boss ls -lh /data/ha_boss.db
 
 # Check retention settings
-docker exec haboss haboss config show | grep retention
+docker exec ha-boss grep retention /app/config/config.yaml
 
 # Reduce retention period
 # Set database.retention_days to lower value (e.g., 14)
 
 # Manual cleanup
-docker exec haboss haboss db clean --older-than 14
-
-# Vacuum database
-docker exec haboss haboss db vacuum
+docker exec ha-boss haboss db cleanup --days 14
 ```
 
 ---

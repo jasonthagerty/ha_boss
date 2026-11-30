@@ -575,8 +575,7 @@ When adding new features:
    - Document in Configuration wiki page
 
 8. **Database**
-   - New tables/columns → schema updates in `core/database.py`
-   - Add migration notes in comments
+   - New tables/columns → a migration in `core/migrations/` (register it and bump `CURRENT_DB_VERSION`)
    - Update database schema documentation
 
 ### Formatting Standards
@@ -701,7 +700,7 @@ fix: prevent WebSocket reconnection loop
 
 The WebSocket client was not respecting the maximum backoff
 time, causing infinite reconnection attempts. This adds a
-maximum backoff check and circuit breaker.
+maximum backoff cap.
 
 Fixes #56
 ```

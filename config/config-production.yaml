@@ -29,15 +29,7 @@ monitoring:
   # Validate WebSocket cache more frequently in production
   snapshot_interval_seconds: 180  # 3 minutes
 
-healing:
-  enabled: true
-  max_attempts: 2           # Be conservative in production
-  cooldown_seconds: 600     # Longer cooldown (10 minutes)
-  circuit_breaker_threshold: 5         # Lower threshold
-  circuit_breaker_reset_seconds: 7200  # 2 hours
-
 notifications:
-  on_healing_failure: true
   ha_service: "persistent_notification.create"
 
 logging:
