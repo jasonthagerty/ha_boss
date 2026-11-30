@@ -74,6 +74,16 @@ class HealthMonitor:
         self._monitor_task = asyncio.create_task(self._monitor_loop())
         logger.info("Health monitor started")
 
+        monitoring = self.config.monitoring
+        if monitoring.stale_entities:
+            logger.info(
+                f"Stale detection on for {len(monitoring.stale_entities)} pattern(s) "
+                f"(no state change for {monitoring.stale_threshold_seconds}s): "
+                f"{', '.join(monitoring.stale_entities)}"
+            )
+        else:
+            logger.info("Stale detection off (monitoring.stale_entities is empty)")
+
     async def stop(self) -> None:
         """Stop health monitoring loop."""
         self._running = False

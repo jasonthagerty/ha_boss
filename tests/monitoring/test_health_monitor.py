@@ -535,6 +535,37 @@ class TestHealthMonitorLifecycle:
             assert health_monitor._monitor_task is not None
 
     @pytest.mark.asyncio
+    async def test_start_logs_stale_detection_off(
+        self, health_monitor: HealthMonitor, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Startup says when stale detection is off, so the opt-in change is noticed."""
+        health_monitor.config.monitoring.stale_entities = []
+        with (
+            caplog.at_level("INFO", logger="ha_boss.monitoring.health_monitor"),
+            patch.object(health_monitor, "_monitor_loop", new_callable=AsyncMock),
+        ):
+            await health_monitor.start()
+            await health_monitor.stop()
+
+        assert "Stale detection off (monitoring.stale_entities is empty)" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_start_logs_stale_detection_patterns(
+        self, health_monitor: HealthMonitor, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        health_monitor.config.monitoring.stale_entities = ["sensor.ups_*"]
+        health_monitor.config.monitoring.stale_threshold_seconds = 3600
+        with (
+            caplog.at_level("INFO", logger="ha_boss.monitoring.health_monitor"),
+            patch.object(health_monitor, "_monitor_loop", new_callable=AsyncMock),
+        ):
+            await health_monitor.start()
+            await health_monitor.stop()
+
+        assert "Stale detection on for 1 pattern(s)" in caplog.text
+        assert "sensor.ups_*" in caplog.text
+
+    @pytest.mark.asyncio
     async def test_stop_monitor(self, health_monitor: HealthMonitor) -> None:
         """Test stopping health monitor."""
         # Start monitor first
