@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Use this template for issues related to connecting to Home Assistant, integration reload failures, or entity monitoring problems.
+        Use this template for issues related to connecting to Home Assistant or entity monitoring problems.
 
   - type: dropdown
     id: issue-type
@@ -17,7 +17,6 @@ body:
         - Connection failure (cannot connect to HA)
         - Authentication error (invalid token)
         - WebSocket disconnection/reconnection issues
-        - Integration reload failures
         - Specific integration not being monitored
         - Entity state not updating
         - Integration discovery problems
@@ -98,7 +97,7 @@ body:
         **⚠️ Remove tokens and sensitive data!**
       render: shell
       placeholder: |
-        2024-12-19 10:00:00 ERROR [ha_boss.healing] Failed to reload integration 'zha'...
+        2024-12-19 10:00:00 ERROR [ha_boss.monitoring.websocket_client] WebSocket connection lost...
     validations:
       required: true
 

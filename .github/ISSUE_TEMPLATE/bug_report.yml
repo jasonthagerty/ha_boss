@@ -58,9 +58,8 @@ body:
       description: Which component is affected?
       options:
         - Monitoring (WebSocket, health checks)
-        - Healing (integration reload, circuit breakers)
-        - Automation (analysis, generation)
-        - Pattern Analysis (reliability tracking)
+        - Notifications (persistent, mobile push)
+        - Auto-discovery
         - CLI Commands
         - Configuration
         - Database
@@ -93,8 +92,6 @@ body:
       placeholder: |
         monitoring:
           grace_period_seconds: 300
-        healing:
-          enabled: true
 
   - type: textarea
     id: logs

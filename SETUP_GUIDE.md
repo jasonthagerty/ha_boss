@@ -125,11 +125,6 @@ monitoring:
   exclude:                   # Add entities to skip
     - "sensor.time*"
     - "device_tracker.*"     # Often go offline
-
-healing:
-  enabled: true
-  max_attempts: 3            # Attempts per integration
-  cooldown_seconds: 300      # Wait 5 min between attempts
 ```
 
 See [Configuration Guide](#configuration-guide) below for all options.
@@ -149,8 +144,8 @@ docker-compose ps
 
 Expected output:
 ```
-NAME       STATUS        PORTS
-ha-boss    Up (healthy)  8080/tcp
+NAME       STATUS
+ha-boss    Up (healthy)
 ```
 
 ### Step 7: Verify Operation
@@ -170,7 +165,6 @@ You should see:
 ```
 ✓ Connected to Home Assistant 2024.11.1
 ✓ Monitoring 150 entities
-✓ Auto-healing enabled
 ```
 
 ### Step 8: Monitor Logs
@@ -328,9 +322,6 @@ LOG_LEVEL=DEBUG haboss start --foreground
 
 # In another terminal, check status
 haboss status
-
-# Test healing
-haboss heal sensor.unavailable_entity --dry-run
 ```
 
 ### Development Workflow
@@ -378,12 +369,14 @@ The `config/config.yaml` file has the following structure:
 
 ```yaml
 home_assistant:
-  # Home Assistant URL (required)
-  url: "http://homeassistant.local:8123"
+  instances:
+    - instance_id: "default"
+      # Home Assistant URL (required)
+      url: "http://homeassistant.local:8123"
 
-  # Long-lived access token (required)
-  # Can reference environment variable
-  token: "${HA_TOKEN}"
+      # Long-lived access token (required)
+      # Can reference environment variable
+      token: "${HA_TOKEN}"
 ```
 
 #### Monitoring Settings
@@ -418,35 +411,12 @@ monitoring:
   snapshot_interval_seconds: 300  # 5 minutes
 ```
 
-#### Healing Settings
-
-```yaml
-healing:
-  # Enable/disable auto-healing
-  enabled: true
-
-  # Maximum healing attempts per integration
-  max_attempts: 3
-
-  # Cooldown between healing attempts (seconds)
-  # Prevents rapid retry loops
-  cooldown_seconds: 300  # 5 minutes
-
-  # Circuit breaker threshold
-  # Stop trying after N total failures
-  circuit_breaker_threshold: 10
-
-  # Circuit breaker reset time (seconds)
-  # After this time with no failures, reset counter
-  circuit_breaker_reset_seconds: 3600  # 1 hour
-```
-
 #### Notification Settings
 
 ```yaml
 notifications:
-  # Send notifications when auto-healing fails
-  on_healing_failure: true
+  # Notify when a monitored entity goes unavailable, unknown, or stale
+  on_issue_detected: true
 
   # Home Assistant notification service
   ha_service: "persistent_notification.create"
@@ -466,15 +436,10 @@ notifications:
 
 ```yaml
 # Operational mode
-# - production: Full auto-healing enabled
+# - production: Normal operation
 # - dry_run: Log actions but don't execute
 # - testing: Use test HA instance
 mode: "production"
-
-# Dry run configuration
-dry_run:
-  # Where to log actions that would be taken
-  log_file: "/data/dry_run.log"
 ```
 
 #### Logging Configuration
@@ -549,19 +514,16 @@ rest:
 ```yaml
 # config/config-minimal.yaml
 home_assistant:
-  url: "${HA_URL}"
-  token: "${HA_TOKEN}"
+  instances:
+    - instance_id: "default"
+      url: "${HA_URL}"
+      token: "${HA_TOKEN}"
 
 monitoring:
   grace_period_seconds: 300
   exclude:
     - "sensor.time*"
     - "sensor.date*"
-
-healing:
-  enabled: true
-  max_attempts: 3
-  cooldown_seconds: 300
 
 logging:
   level: "INFO"
@@ -577,8 +539,10 @@ mode: "production"
 ```yaml
 # config/config-production.yaml
 home_assistant:
-  url: "${HA_URL}"
-  token: "${HA_TOKEN}"
+  instances:
+    - instance_id: "default"
+      url: "${HA_URL}"
+      token: "${HA_TOKEN}"
 
 monitoring:
   # Longer grace period for production stability
@@ -594,15 +558,8 @@ monitoring:
 
   stale_threshold_seconds: 7200  # 2 hours
 
-healing:
-  enabled: true
-  max_attempts: 2           # Be conservative
-  cooldown_seconds: 600     # Longer cooldown (10 min)
-  circuit_breaker_threshold: 5   # Lower threshold
-  circuit_breaker_reset_seconds: 7200  # 2 hours
-
 notifications:
-  on_healing_failure: true
+  on_issue_detected: true
 
 logging:
   level: "INFO"
@@ -623,8 +580,10 @@ mode: "production"
 ```yaml
 # config/config-dev.yaml
 home_assistant:
-  url: "${TEST_HA_URL}"
-  token: "${TEST_HA_TOKEN}"
+  instances:
+    - instance_id: "default"
+      url: "${TEST_HA_URL}"
+      token: "${TEST_HA_TOKEN}"
 
 monitoring:
   # Shorter grace period for faster testing
@@ -635,15 +594,8 @@ monitoring:
     - "sensor.test_*"
     - "binary_sensor.test_*"
 
-healing:
-  enabled: true
-  max_attempts: 5           # More attempts for testing
-  cooldown_seconds: 120     # Shorter cooldown (2 min)
-  circuit_breaker_threshold: 20
-  circuit_breaker_reset_seconds: 1800  # 30 minutes
-
 notifications:
-  on_healing_failure: true
+  on_issue_detected: true
 
 logging:
   level: "DEBUG"            # Verbose logging
@@ -707,29 +659,6 @@ curl http://your-ha-url:8123/api/
 #    or host IP (Linux)
 ```
 
-#### Issue: Entities not being healed
-
-**Cause**: Circuit breaker tripped or cooldown active
-
-**Solution**:
-```bash
-# Check status
-haboss status
-
-# Look for circuit breaker messages in logs
-docker-compose logs | grep "circuit breaker"
-
-# Check if cooldown is active
-docker-compose logs | grep "cooldown"
-
-# Reset by restarting (circuit breaker will reset)
-docker-compose restart
-
-# Or reduce thresholds in config.yaml:
-# circuit_breaker_threshold: 20
-# cooldown_seconds: 180
-```
-
 #### Issue: High memory usage
 
 **Cause**: Too many entities or old database records
@@ -789,27 +718,8 @@ sqlite3 data/ha_boss.db
 # Check recent health events
 SELECT * FROM health_events ORDER BY detected_at DESC LIMIT 10;
 
-# Check healing actions
-SELECT * FROM healing_actions ORDER BY attempted_at DESC LIMIT 10;
-
 # Exit
 .quit
-```
-
-#### Dry-Run Mode
-
-Test healing without executing:
-
-```bash
-# Edit config.yaml
-mode: "dry_run"
-
-# Restart and watch logs
-docker-compose restart
-docker-compose logs -f
-
-# Check dry run log
-cat data/dry_run.log
 ```
 
 ## GitHub Integration Setup (for Contributors)

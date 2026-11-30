@@ -54,11 +54,7 @@ Must match Home Assistant's supported architectures:
    - Validate user input
    - Provide sensible defaults
 
-3. **Ingress Support (Optional)**
-   - Embed UI panel in HA
-   - Single sign-on via Supervisor
-
-4. **Service Discovery**
+3. **Service Discovery**
    - Auto-configure HA_URL
    - Auto-configure HA_TOKEN
    - Detect database path
@@ -72,7 +68,7 @@ Must match Home Assistant's supported architectures:
 ## Timeline
 
 Addon development will begin after:
-1. ✅ Core monitoring and healing functionality is stable
+1. ✅ Core monitoring and notification functionality is stable
 2. ✅ Multi-architecture Docker images are tested
 3. ⏳ User feedback and feature requests stabilize
 4. ⏳ Integration testing with various HA installations

@@ -216,11 +216,6 @@ monitoring:
     - "sensor.time*"
     - "sensor.date*"
     - "device_tracker.*"     # Device trackers often go offline
-
-healing:
-  enabled: true
-  max_attempts: 3            # Attempts per integration
-  cooldown_seconds: 300      # Wait 5 min between attempts
 ```
 
 See [Configuration Reference](#configuration-reference) for all available options.
@@ -239,7 +234,6 @@ Expected output:
 ```
 haboss | INFO: Connected to Home Assistant 2024.11.1
 haboss | INFO: Monitoring 150 entities
-haboss | INFO: Auto-healing enabled
 haboss | INFO: WebSocket connection established
 ```
 
@@ -252,8 +246,8 @@ docker-compose ps
 
 Expected output:
 ```
-NAME       STATUS        PORTS
-ha-boss    Up (healthy)  8080/tcp
+NAME       STATUS
+ha-boss    Up (healthy)
 ```
 
 ### Step 7: Verify Operation
@@ -269,13 +263,8 @@ docker-compose exec haboss haboss status
 docker-compose exec haboss haboss config validate
 ```
 
-You should see output like:
-```
-✓ Connected to Home Assistant 2024.11.1
-✓ Monitoring 150 entities
-✓ Auto-healing enabled
-✓ Database: /app/data/ha_boss.db (30 health events, 12 healing actions)
-```
+`haboss status` should report `✓ Connected to Home Assistant (version …)`, and
+`config validate` should end with `✓ Configuration is valid`.
 
 **Common Commands**:
 
@@ -413,9 +402,6 @@ LOG_LEVEL=DEBUG haboss start --foreground
 # In another terminal, check status
 haboss status
 
-# Test healing (dry-run mode - doesn't actually reload)
-haboss heal sensor.unavailable_entity --dry-run
-
 # Run tests
 pytest
 
@@ -480,11 +466,6 @@ monitoring:
     - "sensor.time*"
     - "sensor.date*"
 
-healing:
-  enabled: true
-  max_attempts: 3
-  cooldown_seconds: 300
-
 logging:
   level: "INFO"
 
@@ -499,7 +480,7 @@ mode: "production"
 **Monitoring Settings**:
 ```yaml
 monitoring:
-  # Entities to monitor (empty = all)
+  # Entities to add on top of auto-discovery
   include: []
   # Examples:
   # - "sensor.temperature_*"
@@ -518,20 +499,10 @@ monitoring:
   stale_threshold_seconds: 3600  # 1 hour
 ```
 
-**Healing Settings**:
-```yaml
-healing:
-  enabled: true
-  max_attempts: 3                      # Per integration
-  cooldown_seconds: 300                # Between attempts
-  circuit_breaker_threshold: 10        # Total failures before stopping
-  circuit_breaker_reset_seconds: 3600  # Reset after 1 hour
-```
-
 **Notification Settings**:
 ```yaml
 notifications:
-  on_healing_failure: true    # Notify when auto-heal fails
+  on_issue_detected: true     # Notify when an entity goes unavailable/unknown/stale
   ha_service: "persistent_notification.create"
 ```
 
@@ -553,7 +524,7 @@ database:
   retention_days: 30       # Auto-purge old records
 ```
 
-For complete configuration reference, see: [config/config.yaml.example](/home/jason/projects/ha_boss/config/config.yaml.example)
+For complete configuration reference, see: [config/config.yaml.example](../../config/config.yaml.example)
 
 ## Verification Steps
 
@@ -573,7 +544,6 @@ Expected output:
 ```
 ✓ Connected to Home Assistant 2024.11.1
 ✓ Monitoring 150 entities
-✓ Auto-healing enabled
 ```
 
 ### 2. Validate Configuration
@@ -588,37 +558,7 @@ haboss config validate
 
 Should show no errors.
 
-### 3. Check Database
-
-```bash
-# Docker
-docker-compose exec haboss haboss db info
-
-# Local
-haboss db info
-```
-
-Expected output:
-```
-Database: /data/ha_boss.db
-Size: 245 KB
-Tables: health_events, healing_actions, integrations, entities
-Records: 0 health events, 0 healing actions
-```
-
-### 4. Test Healing (Dry Run)
-
-```bash
-# Docker
-docker-compose exec haboss haboss heal sensor.test --dry-run
-
-# Local
-haboss heal sensor.test --dry-run
-```
-
-Should log what would happen without actually executing.
-
-### 5. Monitor Logs
+### 3. Monitor Logs
 
 ```bash
 # Docker - watch for state changes and health checks
@@ -650,13 +590,6 @@ monitoring:
     - "person.*"
   stale_threshold_seconds: 7200  # 2 hours
 
-healing:
-  enabled: true
-  max_attempts: 2                # Conservative
-  cooldown_seconds: 600          # 10 minutes between attempts
-  circuit_breaker_threshold: 5   # Lower threshold
-  circuit_breaker_reset_seconds: 7200  # 2 hours
-
 logging:
   level: "INFO"
   format: "json"                 # Better for log aggregation
@@ -677,14 +610,8 @@ For testing environments where faster response is acceptable:
 monitoring:
   grace_period_seconds: 60       # 1 minute - faster detection
   include:
-    - "sensor.test_*"            # Only monitor test entities
+    - "sensor.test_*"            # Also monitor test entities
     - "binary_sensor.test_*"
-
-healing:
-  enabled: true
-  max_attempts: 5                # More attempts for testing
-  cooldown_seconds: 120          # 2 minutes
-  circuit_breaker_threshold: 20
 
 logging:
   level: "DEBUG"                 # Verbose logging
@@ -697,9 +624,9 @@ database:
 mode: "testing"
 ```
 
-### Monitor Critical Sensors Only
+### Add Extra Entities
 
-For focused monitoring of important devices:
+Add important devices on top of auto-discovery:
 
 ```yaml
 monitoring:
@@ -710,11 +637,6 @@ monitoring:
     - "climate.*"                # All climate devices
     - "alarm_control_panel.*"    # Security system
   grace_period_seconds: 300
-
-healing:
-  enabled: true
-  max_attempts: 3
-  cooldown_seconds: 300
 
 mode: "production"
 ```
@@ -768,9 +690,9 @@ mode: "production"
 
 ### Health Monitoring Issues
 
-**Problem**: Entities not being healed
+**Problem**: No notifications for an unavailable entity
 
-**Cause**: Circuit breaker tripped or cooldown active
+**Cause**: Entity is outside the discovery-scoped set, matches `exclude`/`unavailable_ok`, or is still within its grace period
 
 **Solutions**:
 
@@ -778,16 +700,8 @@ mode: "production"
 # Check status
 docker-compose exec haboss haboss status
 
-# View logs for circuit breaker or cooldown messages
-docker-compose logs | grep -E "circuit breaker|cooldown"
-
-# Reset circuit breaker by restarting
-docker-compose restart
-
-# Or adjust thresholds in config.yaml:
-# healing:
-#   circuit_breaker_threshold: 20
-#   cooldown_seconds: 180
+# Check logs for the entity
+docker-compose logs | grep sensor.your_entity
 ```
 
 **Problem**: Too many false positives (entities marked unavailable)
@@ -806,7 +720,7 @@ monitoring:
 
 ```bash
 # Clean up old database records
-docker-compose exec haboss haboss db cleanup --older-than 30
+docker-compose exec haboss haboss db cleanup --days 30
 
 # Check database size
 ls -lh data/ha_boss.db
@@ -817,9 +731,7 @@ docker-compose exec haboss sqlite3 /app/data/ha_boss.db "VACUUM;"
 # Reduce monitored entities in config.yaml:
 monitoring:
   exclude:
-    - "sensor.*"  # Exclude all sensors, then include critical ones
-  include:
-    - "sensor.critical_*"
+    - "sensor.noisy_*"  # Exclude noisy entities
 ```
 
 ### Docker Issues
@@ -882,9 +794,6 @@ sqlite3 data/ha_boss.db
 # Recent health events
 SELECT * FROM health_events ORDER BY detected_at DESC LIMIT 10;
 
-# Recent healing actions
-SELECT * FROM healing_actions ORDER BY attempted_at DESC LIMIT 10;
-
 # Exit
 .quit
 ```
@@ -900,9 +809,6 @@ Restart and watch logs:
 ```bash
 docker-compose restart
 docker-compose logs -f
-
-# Check dry run log
-cat data/dry_run.log
 ```
 
 ## Next Steps
@@ -914,24 +820,19 @@ After successful installation:
    docker-compose logs -f
    ```
 
-2. **Review Reliability Reports**: After a few days, check integration reliability
-   ```bash
-   docker-compose exec haboss haboss patterns reliability
-   ```
-
-3. **Explore CLI Commands**: Learn about available management commands
+2. **Explore CLI Commands**: Learn about available management commands
    ```bash
    docker-compose exec haboss haboss --help
    ```
 
-   See full CLI reference: [CLI-Commands.md](/home/jason/projects/ha_boss/docs/wiki/CLI-Commands.md)
+   See full CLI reference: [CLI Commands](CLI-Commands)
 
-4. **Join the Community**:
+3. **Join the Community**:
    - Read documentation: [GitHub Wiki](https://github.com/jasonthagerty/ha_boss/wiki)
    - Report issues: [GitHub Issues](https://github.com/jasonthagerty/ha_boss/issues)
    - Participate in discussions: [GitHub Discussions](https://github.com/jasonthagerty/ha_boss/discussions)
 
-6. **Contribute** (optional):
+4. **Contribute** (optional):
    - See: [CONTRIBUTING.md](https://github.com/jasonthagerty/ha_boss/blob/main/CONTRIBUTING.md)
    - Development guide: [Development Wiki](https://github.com/jasonthagerty/ha_boss/wiki/Development)
 
@@ -949,4 +850,4 @@ Need help? Here are your resources:
 
 ---
 
-**Happy monitoring!** HA Boss is now watching over your Home Assistant instance, ready to automatically heal integration failures and keep your smart home running smoothly.
+**Happy monitoring!** HA Boss is now watching over your Home Assistant instance, ready to notify you when entities become unavailable or stale.

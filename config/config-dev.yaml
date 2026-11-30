@@ -22,16 +22,6 @@ monitoring:
   # More frequent snapshots for testing
   snapshot_interval_seconds: 60  # 1 minute
 
-healing:
-  enabled: true
-  max_attempts: 5           # More attempts for testing
-  cooldown_seconds: 120     # Shorter cooldown (2 minutes)
-  circuit_breaker_threshold: 20
-  circuit_breaker_reset_seconds: 1800  # 30 minutes
-
-notifications:
-  on_healing_failure: true
-
 logging:
   level: "DEBUG"            # Verbose logging for development
   format: "text"            # Human-readable format

@@ -34,7 +34,6 @@ docker-compose up -d
 **Verify it's running:**
 ```bash
 docker-compose exec haboss haboss status
-curl http://localhost:8000/api/status
 ```
 
 ---
@@ -51,8 +50,6 @@ curl http://localhost:8000/api/status
 # .env file
 HA_URL=http://homeassistant.local:8123
 HA_TOKEN=eyJ0eXAi...your-long-lived-token
-API_ENABLED=true
-API_AUTH_ENABLED=false  # No auth needed on private network
 ```
 
 **Option 2: Config File** (more control)
@@ -64,12 +61,6 @@ home_assistant:
     - instance_id: "default"
       url: "http://homeassistant.local:8123"
       token: "eyJ0eXAi...your-token"
-
-api:
-  enabled: true
-  host: "0.0.0.0"
-  port: 8000
-  auth_enabled: false
 ```
 
 ### Docker Compose
@@ -81,8 +72,6 @@ services:
     image: ghcr.io/jasonthagerty/ha-boss:latest
     container_name: ha-boss
     restart: unless-stopped
-    ports:
-      - "8000:8000"
     volumes:
       - ./data:/app/data
       - ./config:/app/config
@@ -90,17 +79,14 @@ services:
     environment:
       - HA_URL=${HA_URL}
       - HA_TOKEN=${HA_TOKEN}
-    healthcheck:
-      test: ["CMD", "haboss", "status"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
 ```
 
 **Start:**
 ```bash
 docker-compose up -d
 ```
+
+The image ships a process-based Docker `HEALTHCHECK`; no port needs to be published.
 
 ---
 
@@ -137,56 +123,15 @@ home_assistant:
     - instance_id: "home"
       url: "http://home.local:8123"
       token: "eyJ0eXAi...home-token"
-      bridge_enabled: true  # Enable WebSocket monitoring
+      bridge_enabled: true  # Use HA Boss Bridge if available
 
     - instance_id: "cabin"
       url: "http://cabin.external.example.com:8123"
       token: "eyJ0eXAi...cabin-token"
       bridge_enabled: true
-
-api:
-  enabled: true
-  auth_enabled: true  # Enable auth for remote access
-  api_keys:
-    - "shared-family-api-key-abc123"  # All family members use same key
 ```
 
-### API Usage
-
-All API endpoints accept an `instance_id` query parameter:
-
-```bash
-# Check home instance status
-curl -H "X-API-Key: shared-family-api-key-abc123" \
-  http://localhost:8000/api/status?instance_id=home
-
-# Check cabin instance status
-curl -H "X-API-Key: shared-family-api-key-abc123" \
-  http://localhost:8000/api/status?instance_id=cabin
-
-# List all instances
-curl -H "X-API-Key: shared-family-api-key-abc123" \
-  http://localhost:8000/api/instances
-```
-
-### Dashboard Access
-
-The web dashboard includes an instance selector dropdown:
-
-```
-http://localhost:8000/dashboard
-```
-
-Switch between instances using the selector in the top-right corner.
-
-### Security Model
-
-**Important**: In this configuration, **any valid API key grants access to ALL instances**.
-
-- ✅ **Acceptable for**: Single household with shared access
-- ❌ **Not suitable for**: Multi-tenant scenarios where instance isolation is required
-
-For tenant isolation, see [Multi-Tenant Deployment](#multi-tenant-deployment).
+All instances are monitored by the same container. For tenant isolation, see [Multi-Tenant Deployment](#multi-tenant-deployment).
 
 ---
 
@@ -198,12 +143,11 @@ For tenant isolation, see [Multi-Tenant Deployment](#multi-tenant-deployment).
 
 ```
 ┌──────────────────┐     ┌──────────────────┐
-│  HA Boss Container │     │  HA Boss Container │
+│ HA Boss Container  │     │ HA Boss Container  │
 │   (Customer A)     │     │   (Customer B)     │
 │                    │     │                    │
 │  Instance: "home"  │     │  Instance: "home"  │
-│  API Key: key-A    │     │  API Key: key-B    │
-│  Port: 8001        │     │  Port: 8002        │
+│  Data: ./data/a    │     │  Data: ./data/b    │
 └─────────┼──────────┘     └─────────┼──────────┘
           │                          │
           ▼                          ▼
@@ -217,10 +161,9 @@ For tenant isolation, see [Multi-Tenant Deployment](#multi-tenant-deployment).
 
 **Why separate containers?**
 - ✅ **Complete isolation** - Customer A cannot access Customer B's data
-- ✅ **Independent API keys** - Each customer has their own authentication
 - ✅ **Independent scaling** - Allocate resources per customer
 - ✅ **Independent updates** - Update Customer A without affecting Customer B
-- ✅ **Simple security model** - No complex authorization logic needed
+- ✅ **Simple security model** - No shared state between customers
 
 ### Example: Docker Compose (Multi-Tenant)
 
@@ -234,60 +177,36 @@ services:
     image: ghcr.io/jasonthagerty/ha-boss:latest
     container_name: ha-boss-customer-a
     restart: unless-stopped
-    ports:
-      - "8001:8000"  # Unique port per customer
     volumes:
       - ./data/customer-a:/app/data
       - ./config/customer-a:/app/config
     environment:
       - HA_URL=http://customer-a.local:8123
       - HA_TOKEN=${CUSTOMER_A_TOKEN}
-      - API_ENABLED=true
-      - API_AUTH_ENABLED=true
-      - API_KEYS=customer-a-api-key-abc123
-    healthcheck:
-      test: ["CMD", "haboss", "status"]
-      interval: 30s
 
   # Customer B
   haboss-customer-b:
     image: ghcr.io/jasonthagerty/ha-boss:latest
     container_name: ha-boss-customer-b
     restart: unless-stopped
-    ports:
-      - "8002:8000"  # Different port
     volumes:
       - ./data/customer-b:/app/data
       - ./config/customer-b:/app/config
     environment:
       - HA_URL=http://customer-b.local:8123
       - HA_TOKEN=${CUSTOMER_B_TOKEN}
-      - API_ENABLED=true
-      - API_AUTH_ENABLED=true
-      - API_KEYS=customer-b-api-key-def456
-    healthcheck:
-      test: ["CMD", "haboss", "status"]
-      interval: 30s
 
   # Customer C
   haboss-customer-c:
     image: ghcr.io/jasonthagerty/ha-boss:latest
     container_name: ha-boss-customer-c
     restart: unless-stopped
-    ports:
-      - "8003:8000"
     volumes:
       - ./data/customer-c:/app/data
       - ./config/customer-c:/app/config
     environment:
       - HA_URL=http://customer-c.local:8123
       - HA_TOKEN=${CUSTOMER_C_TOKEN}
-      - API_ENABLED=true
-      - API_AUTH_ENABLED=true
-      - API_KEYS=customer-c-api-key-ghi789
-    healthcheck:
-      test: ["CMD", "haboss", "status"]
-      interval: 30s
 ```
 
 ### Environment Variables
@@ -312,102 +231,9 @@ docker-compose -f docker-compose.multi-tenant.yml up -d haboss-customer-a
 docker ps | grep ha-boss
 ```
 
-### Customer Access
-
-Each customer accesses their own instance:
-
-```bash
-# Customer A
-curl -H "X-API-Key: customer-a-api-key-abc123" \
-  http://your-server:8001/api/status
-
-# Customer B
-curl -H "X-API-Key: customer-b-api-key-def456" \
-  http://your-server:8002/api/status
-```
-
-### Reverse Proxy Setup (Recommended)
-
-Use nginx to provide HTTPS and custom domains:
-
-```nginx
-# /etc/nginx/sites-available/ha-boss-multi-tenant
-
-# Customer A
-server {
-    listen 443 ssl http2;
-    server_name ha-boss-customer-a.example.com;
-
-    ssl_certificate /etc/letsencrypt/live/customer-a.example.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/customer-a.example.com/privkey.pem;
-
-    location / {
-        proxy_pass http://localhost:8001;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-    }
-}
-
-# Customer B
-server {
-    listen 443 ssl http2;
-    server_name ha-boss-customer-b.example.com;
-
-    ssl_certificate /etc/letsencrypt/live/customer-b.example.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/customer-b.example.com/privkey.pem;
-
-    location / {
-        proxy_pass http://localhost:8002;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-    }
-}
-```
-
-**Customers access:**
-- Customer A: `https://ha-boss-customer-a.example.com`
-- Customer B: `https://ha-boss-customer-b.example.com`
-
 ---
 
 ## Security Considerations
-
-### API Authentication
-
-**Enable authentication for any deployment exposed beyond localhost:**
-
-```yaml
-api:
-  auth_enabled: true
-  api_keys:
-    - "use-a-long-random-key-here-abc123def456"
-  require_https: true  # Reject HTTP requests
-```
-
-**Generate secure API keys:**
-```bash
-# Generate a random 32-character key
-openssl rand -base64 32
-```
-
-### HTTPS Requirements
-
-**Never expose HA Boss over HTTP on public networks.** Use one of these approaches:
-
-1. **Reverse Proxy** (nginx/Caddy) - Recommended
-   ```nginx
-   location / {
-       proxy_pass http://localhost:8000;
-   }
-   ```
-
-2. **HTTPS Requirement** (config)
-   ```yaml
-   api:
-     require_https: true  # Reject all HTTP requests
-   ```
-
-3. **VPN/Tunnel** - WireGuard, Tailscale, CloudFlare Tunnel
 
 ### Home Assistant Token Security
 
@@ -418,25 +244,10 @@ openssl rand -base64 32
 - ✅ Rotate tokens periodically
 - ✅ Consider creating a dedicated HA user for HA Boss with limited permissions (future HA feature)
 
-### CORS Configuration
-
-**Restrict origins to trusted domains:**
-
-```yaml
-api:
-  cors_enabled: true
-  cors_origins:
-    - "https://your-dashboard.example.com"
-    - "https://trusted-domain.com"
-```
-
-**Default** (`["*"]`) allows all origins - only use on private networks.
-
 ### Container Security
 
 **HA Boss containers run as non-root users:**
 - Main service: `haboss` (UID 1000)
-- MCP server: `mcpuser` (UID 1001)
 
 **Best practices:**
 - Use read-only root filesystem when possible
@@ -484,23 +295,19 @@ services:
 docker-compose logs -f haboss
 docker-compose logs --tail=100 haboss
 ```
-
 ### 3. Health Checks
 
-**Already included in official images:**
+**Already included in official images** (process-based, no HTTP endpoint):
 
-```yaml
-healthcheck:
-  test: ["CMD", "haboss", "status"]
-  interval: 30s
-  timeout: 10s
-  retries: 3
-  start_period: 40s
+```dockerfile
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD ["python3", "/usr/local/bin/healthcheck.py"]
 ```
 
 **Check health:**
 ```bash
 docker inspect ha-boss | jq '.[0].State.Health'
+haboss status
 ```
 
 ### 4. Backups
@@ -537,11 +344,8 @@ docker-compose up -d
 **Monitor container health:**
 
 ```bash
-# Prometheus exporter (future)
-# Grafana dashboard (future)
-
-# Current: Use healthcheck endpoint
-curl http://localhost:8000/api/status
+docker-compose ps
+docker-compose logs -f haboss
 ```
 
 ### 6. Updates
@@ -586,18 +390,6 @@ docker-compose logs haboss
 **Common issues:**
 - ❌ Invalid HA URL/token → Check `.env` file
 - ❌ Permission denied on `/app/data` → Run `sudo chown -R 1000:1000 data`
-- ❌ Port 8000 already in use → Change `ports` in docker-compose.yml
-
-### API Returns 503
-
-**Service not ready yet:**
-```bash
-# Wait for healthcheck to pass
-docker-compose ps
-
-# Check service status
-curl http://localhost:8000/api/status
-```
 
 ### WebSocket Connection Fails
 
@@ -611,17 +403,6 @@ docker-compose exec haboss haboss status
 - Home Assistant token expired/invalid
 - Network firewall blocking WebSocket connections
 - Home Assistant not reachable from container
-
-### Instance Not Found (404)
-
-**Verify instance configuration:**
-```bash
-# List configured instances
-curl http://localhost:8000/api/instances
-
-# Check specific instance
-curl http://localhost:8000/api/status?instance_id=YOUR_INSTANCE_ID
-```
 
 ### High Memory Usage
 
@@ -661,4 +442,3 @@ ls -la data config
 
 - [README.md](../README.md) - Project overview and quick start
 - [CLAUDE.md](../CLAUDE.md) - Development guide for contributors
-- [INSTANCE_AUTHORIZATION_ANALYSIS.md](INSTANCE_AUTHORIZATION_ANALYSIS.md) - Future authorization features

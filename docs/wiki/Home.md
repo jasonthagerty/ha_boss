@@ -6,21 +6,9 @@ Welcome to the HA Boss documentation! This wiki provides comprehensive guides fo
 
 **Recent Updates:**
 
-- **Multi-Instance Support with Aggregate Mode** - Monitor multiple Home Assistant instances
+- **Multi-Instance Support** - Monitor multiple Home Assistant instances
   - Connect to multiple HA instances simultaneously
-  - "All Instances" aggregate view shows combined data across all instances
-  - Per-instance filtering via `instance_id` parameter
   - See [Multi-Instance](Multi-Instance) for complete documentation
-
-- **REST API & Dashboard** - Full REST API with interactive web dashboard
-  - 15+ endpoints covering all HA Boss features (status, entities, patterns, healing, automations)
-  - Real-time dashboard with charts, monitoring, and instance selector
-  - See [REST API](REST-API) and [Dashboard](Dashboard) for complete documentation
-
-- **Comprehensive Test Suite** - 740+ tests with robust coverage
-  - Full test coverage for core monitoring and healing features
-  - Pattern analysis thoroughly tested
-  - See [Development - Testing](Development#testing) for contribution guidelines
 
 ## 📖 Documentation Sections
 
@@ -32,11 +20,6 @@ Welcome to the HA Boss documentation! This wiki provides comprehensive guides fo
 ### Usage & Features
 - **[CLI Commands](CLI-Commands)** - Complete command-line interface reference
 - **[Multi-Instance](Multi-Instance)** - Managing multiple Home Assistant instances
-- **[Pattern Analysis](CLI-Commands#pattern-analysis-commands)** - Reliability tracking and failure analysis
-
-### API & Dashboard
-- **[REST API](REST-API)** - Complete REST API reference with all endpoints and client examples
-- **[Dashboard](Dashboard)** - Interactive web dashboard for monitoring, analysis, and control
 
 ### Technical Documentation
 - **[Architecture](Architecture)** - System design, components, and data flow
@@ -49,8 +32,6 @@ Welcome to the HA Boss documentation! This wiki provides comprehensive guides fo
 |-------------|----------|
 | Install HA Boss with Docker | [Docker Installation](Installation#docker-installation) |
 | Set up local development | [Local Development](Installation#local-development) |
-| Access the web dashboard | [Dashboard Guide](Dashboard#getting-started) |
-| Use the REST API | [API Reference](REST-API#api-reference) |
 | Monitor multiple HA instances | [Multi-Instance Setup](Multi-Instance) |
 | Configure monitoring options | [Monitoring Configuration](Configuration#monitoring-configuration) |
 | Use the CLI commands | [CLI Reference](CLI-Commands) |
@@ -61,8 +42,8 @@ Welcome to the HA Boss documentation! This wiki provides comprehensive guides fo
 ## 🔍 Search Tips
 
 Use the search bar at the top of the wiki to quickly find what you're looking for. Try searching for:
-- Specific commands (e.g., "haboss status", "patterns reliability")
-- Configuration options (e.g., "grace_period", "healing")
+- Specific commands (e.g., "haboss status", "haboss config validate")
+- Configuration options (e.g., "grace_period", "unavailable_ok")
 - Error messages or issues you're encountering
 
 ## 💡 Need Help?
@@ -76,10 +57,8 @@ Use the search bar at the top of the wiki to quickly find what you're looking fo
 
 HA Boss is production-ready with all development phases complete:
 
-- ✅ **Phase 1 (MVP)** - Monitoring, auto-healing, Docker deployment
-- ✅ **Phase 2 (Pattern Analysis)** - Reliability tracking, database schema
-- ✅ **Multi-Instance Support** - Monitor multiple HA instances with aggregate views
-
+- ✅ **Phase 1 (MVP)** - Monitoring, notifications, Docker deployment
+- ✅ **Multi-Instance Support** - Monitor multiple HA instances
 **Test Coverage:** 740+ tests passing
 
 ---

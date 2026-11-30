@@ -20,8 +20,6 @@ body:
         - Slow command response
         - Database query performance
         - WebSocket lag or delays
-        - Integration reload timeouts
-        - Pattern analysis slow
         - Other
     validations:
       required: true
@@ -115,8 +113,8 @@ body:
       description: How can we reproduce this performance issue?
       placeholder: |
         1. Configure monitoring for 200+ entities
-        2. Run `haboss patterns reliability`
-        3. Observe slow response time
+        2. Run `haboss start --foreground`
+        3. Observe high CPU / slow event processing
     validations:
       required: true
 

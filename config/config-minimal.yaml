@@ -14,11 +14,6 @@ monitoring:
     - "sensor.date*"
     - "sun.sun"
 
-healing:
-  enabled: true
-  max_attempts: 3
-  cooldown_seconds: 300
-
 logging:
   level: "INFO"
 

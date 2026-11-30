@@ -107,12 +107,9 @@ monitoring:
     grace_period_seconds: 900   # longer grace for cloud entities (null = use default)
 
 notifications:
-  # Send notifications when auto-healing fails
-  on_healing_failure: true
-
-  # Monitor-and-notify mode: alert when an issue is detected even if auto-healing
-  # is disabled — get told about stuck/offline entities without any reloads.
-  on_issue_detected: false
+  # Alert when a monitored entity goes unavailable/unknown or stale (after its
+  # grace period). This is HA Boss's main job — leave it on.
+  on_issue_detected: true
 
   # Mobile push: also send WARNING+ notifications to the HA companion app, with an
   # "Acknowledge" action on long-press. Use the mobile_app notify SERVICES (which
@@ -154,10 +151,10 @@ self_test:
   request_entity_id: "input_boolean.ha_boss_selftest_request"
   result_entity_id: "input_text.ha_boss_selftest_result"
 
-# Operational mode
-# - production: Full auto-healing enabled
-# - dry_run: Log actions but don't execute
-# - testing: Use test HA instance
+# Operational mode (HA Boss is read-only in every mode)
+# - production: send notifications
+# - dry_run: log notifications instead of sending them
+# - testing: like production; use with a test HA instance
 mode: "production"
 
 # Logging configuration

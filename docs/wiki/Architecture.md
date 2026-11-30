@@ -16,19 +16,13 @@ This document provides a comprehensive overview of HA Boss's technical architect
 
 ## System Overview
 
-HA Boss is a standalone Python service that monitors Home Assistant instances, automatically heals integration failures, and notifies when healing fails. The architecture follows an MVP-first approach with two completed phases:
+HA Boss is a standalone Python service that monitors Home Assistant instances and notifies you when monitored entities go unavailable, unknown, or stale. It is read-only: it does not reload integrations or otherwise repair Home Assistant.
 
-**Phase 1 (MVP - Complete):**
 - Real-time monitoring of Home Assistant entities via WebSocket
-- Automatic detection of unavailable/stale entities
-- Auto-healing via integration reload with safety mechanisms
-- Escalated notifications when auto-healing fails
+- Auto-discovery scopes monitoring to entities referenced by automations, scenes, and scripts
+- Detection of unavailable/unknown/stale entities with grace periods (longer for cloud integrations)
+- Notifications via Home Assistant persistent notifications and optional mobile push
 - Docker-first deployment
-
-**Phase 2 (Pattern Collection & Analysis - Complete):**
-- Integration reliability tracking (success rates, failure patterns)
-- Database schema for pattern storage
-- CLI reports for reliability analysis
 
 ### High-Level Architecture Diagram
 
@@ -36,18 +30,17 @@ HA Boss is a standalone Python service that monitors Home Assistant instances, a
 ┌──────────────────────────────────────┐
 │      HA Boss Service                 │
 ├──────────────────────────────────────┤
-│  WebSocket Monitor ──▶ State Tracker│
-│  Health Monitor ──▶ Healing Manager  │
-│  Pattern Collector                   │
-│  Notification Manager ◀── Escalation │
+│  WebSocket Monitor ──▶ State Tracker │
+│  Health Monitor ──▶ Escalator        │
+│  Notification Manager                │
 └──────────────────────────────────────┘
          │                    │
          │ REST + WebSocket   │ SQLite
          ▼                    ▼
    ┌─────────────┐      ┌──────────┐
-   │ Home        │      │ Pattern  │
-   │ Assistant   │      │ Database │
-   └─────────────┘      └──────────┘
+   │ Home        │      │ Database │
+   │ Assistant   │      └──────────┘
+   └─────────────┘
 ```
 
 ## Technology Stack
@@ -84,21 +77,20 @@ ha_boss/
 │   │   ├── state_tracker.py   # Track entity states
 │   │   ├── health_monitor.py  # Health checks
 │   │   └── websocket_client.py # WebSocket connection manager
-│   ├── healing/                # Auto-healing system
-│   │   ├── integration_manager.py  # Integration discovery and reload
-│   │   ├── heal_strategies.py      # Healing strategies and logic
-│   │   └── escalation.py           # Notification escalation
+│   ├── discovery/              # Scoping and classification
+│   │   ├── entity_discovery.py       # Auto-discovery from automations/scenes/scripts
+│   │   ├── integration_classifier.py # Cloud vs local (iot_class)
+│   │   └── integration_manager.py    # Entity→integration mapping
 │   ├── notifications/          # Notification system
 │   │   ├── manager.py         # Notification routing
+│   │   ├── escalation.py      # Notification escalation
 │   │   └── templates.py       # Message templates
-│   ├── api/                   # REST API (future)
-│   │   └── routes.py          # FastAPI routes
+│   ├── service/                # Orchestration (HABossService)
 │   └── cli/                   # Command-line interface
 │       └── commands.py        # CLI commands (Typer)
 ├── tests/                     # Test suite
 │   ├── core/                  # Core component tests
 │   ├── monitoring/            # Monitoring tests
-│   ├── healing/               # Healing tests
 │   └── fixtures/              # Shared pytest fixtures
 ├── config/                    # Configuration directory
 │   ├── config.yaml.example   # Example configuration
@@ -119,7 +111,7 @@ ha_boss/
 When adding new features:
 
 1. **Core Infrastructure**: Place in `core/` (config, database, shared clients)
-2. **Feature-Specific Code**: Place in appropriate subdirectory (monitoring, healing)
+2. **Feature-Specific Code**: Place in appropriate subdirectory (monitoring, notifications)
 3. **Tests**: Mirror source structure in `tests/` directory
 4. **Documentation**: Add to `docs/` with wiki pages for major features
 
@@ -147,28 +139,10 @@ results = await asyncio.gather(
 monitor_task = asyncio.create_task(health_monitor.run())
 ```
 
-### 2. Safety Mechanisms
+### 2. Graceful Degradation
 
-Multiple layers of protection prevent cascading failures:
-
-**Circuit Breakers:**
-- Stop retrying after threshold failures
-- Prevent overwhelming Home Assistant with requests
-- Automatic reset after cooldown period
-
-**Cooldowns:**
-- Prevent rapid retry loops
-- Configurable per-integration timeouts
-- Exponential backoff for persistent failures
-
-**Dry-Run Mode:**
-- Test changes without executing
-- Validate healing strategies safely
-- Preview automation changes before applying
-
-**Graceful Degradation:**
 - Continue operating with reduced functionality
-- Fall back to REST API if WebSocket fails
+- Reconnect to the WebSocket with exponential backoff if the connection drops
 
 ### 3. Error Handling Strategy
 
@@ -196,9 +170,6 @@ async def call_ha_api_with_retry(
   - `HomeAssistantConnectionError` (network issues)
   - `HomeAssistantAuthError` (authentication failures)
   - `HomeAssistantServiceError` (service call failures)
-- `HealingError` (base)
-  - `IntegrationReloadError` (reload failures)
-  - `CircuitBreakerOpenError` (too many failures)
 
 ### 4. Database Design
 
@@ -207,16 +178,13 @@ SQLAlchemy async ORM with structured schema:
 **Core Tables:**
 - `entities`: Entity metadata and current state
 - `health_events`: Historical health check results
-- `healing_actions`: Healing attempts and outcomes
-- `integrations`: Integration reliability metrics
-- `patterns`: Failure patterns
 
 **Design Principles:**
 - Use type hints for all model fields
 - Implement soft deletes where appropriate
 - Add indexes on frequently queried columns
 - Use UTC timestamps consistently
-- Migrations via Alembic (planned)
+- Versioned migrations in `core/migrations/`
 
 ```python
 class Entity(Base):
@@ -236,40 +204,34 @@ class Entity(Base):
 
 ```
 ┌─────────────────────────────────────────┐
-│         HA Boss Service (MVP)            │
+│            HA Boss Service               │
 ├─────────────────────────────────────────┤
 │                                          │
-│  ┌──────────────┐    ┌──────────────┐  │
-│  │ WebSocket    │    │ REST API     │  │
-│  │ Monitor      │───▶│ Client       │  │
-│  │              │    │              │  │
-│  │ - Subscribe  │    │ - Services   │  │
-│  │ - Reconnect  │    │ - Reload     │  │
-│  │ - Heartbeat  │    │ - Snapshots  │  │
-│  └──────┬───────┘    └──────┬───────┘  │
-│         │                   │           │
-│         │  State Changes    │           │
-│         ├──────────┬────────┤           │
-│         │          │        │           │
-│  ┌──────▼──┐  ┌───▼────┐  ┌▼────────┐ │
-│  │ State   │  │ Health │  │ Healing │ │
-│  │ Tracker │─▶│ Monitor│─▶│ Manager │ │
-│  │         │  │        │  │         │ │
-│  │ Cache   │  │ Detect │  │ Reload  │ │
-│  │ History │  │ Issues │  │ Escalate│ │
-│  └─────────┘  └────┬───┘  └────┬────┘ │
-│                    │             │      │
-│                    │  Notify     │      │
-│                    ├─────────────┤      │
-│                    │             │      │
-│             ┌──────▼─────────────▼───┐ │
+│  ┌──────────────┐    ┌──────────────┐   │
+│  │ WebSocket    │    │ REST Client  │   │
+│  │ Monitor      │    │              │   │
+│  │              │    │ - Snapshots  │   │
+│  │ - Subscribe  │    │ - Config     │   │
+│  │ - Reconnect  │    │ - Notify     │   │
+│  │ - Heartbeat  │    │   services   │   │
+│  └──────┬───────┘    └──────────────┘   │
+│         │ State changes                  │
+│  ┌──────▼──┐   ┌─────────┐   ┌────────┐ │
+│  │ State   │──▶│ Health  │──▶│ Notif. │ │
+│  │ Tracker │   │ Monitor │   │ Escal. │ │
+│  │ (scoped │   │ (detect │   │        │ │
+│  │  cache) │   │ issues) │   │        │ │
+│  └─────────┘   └─────────┘   └───┬────┘ │
+│                                  │      │
+│             ┌────────────────────▼────┐ │
 │             │  Notification Manager   │ │
-│             │  (HA Persistent + CLI)  │ │
+│             │ (HA persistent + CLI +  │ │
+│             │  mobile push)           │ │
 │             └─────────────────────────┘ │
 │                                          │
-│  ┌───────────────────────────────────┐ │
-│  │    SQLite Database + Config       │ │
-│  └───────────────────────────────────┘ │
+│  ┌───────────────────────────────────┐  │
+│  │    SQLite Database + Config       │  │
+│  └───────────────────────────────────┘  │
 │                                          │
 └─────────────────────────────────────────┘
               │
@@ -304,12 +266,11 @@ class Entity(Base):
 
 **Responsibilities:**
 - Maintain in-memory cache of entity states
-- Track state history for pattern analysis
+- Scope the cache to auto-discovered entities
 - Persist state changes to database
 - Provide fast state lookups for health checks
 
 **Key Features:**
-- LRU cache for recent states
 - Configurable history retention
 - Efficient state diffing
 - Async database writes
@@ -319,27 +280,22 @@ class Entity(Base):
 **Responsibilities:**
 - Continuously monitor entity health
 - Detect unavailable/unknown states
-- Implement grace periods before triggering healing
-- Identify failure patterns
+- Implement grace periods before reporting an issue (longer for cloud integrations)
 
 **Key Features:**
 - Configurable health check intervals
 - Grace period support (avoid false positives)
-- Health score calculation
 
-#### 4. Healing Manager (`healing/integration_manager.py`)
+#### 4. Notification Escalator (`notifications/escalation.py`)
 
 **Responsibilities:**
-- Discover integration-to-entity mappings
-- Execute integration reloads via Home Assistant API
-- Implement circuit breakers and cooldowns
-- Track healing success/failure rates
+- Turn health issues that outlive their grace period into notifications
+- Drop mobile push for cloud entities
+- Map entities to integrations via `discovery/integration_manager.py` (`IntegrationDiscovery`)
 
 **Key Features:**
-- Multiple healing strategies
-- Circuit breaker pattern
-- Cooldown enforcement
-- Success rate tracking
+- Single notify facade for the monitor
+- Cloud-aware routing
 
 #### 5. Notification Manager (`notifications/manager.py`)
 
@@ -394,7 +350,7 @@ class Entity(Base):
 7. Start Monitoring
    ├─ Begin WebSocket event loop
    ├─ Start health monitoring background task
-   └─ Initialize healing cooldowns
+   └─ Start discovery refresh and issue notification
 ```
 
 ### Runtime Monitoring Loop
@@ -412,32 +368,17 @@ class Entity(Base):
 3. Health Monitor evaluates state
    ├─ Check if state indicates issue
    │  (unavailable, unknown, stale)
-   ├─ Apply grace period logic
-   └─ Calculate health score
+   └─ Apply grace period logic
    │
    ▼
-4. Decision: Healing needed?
+4. Decision: Issue past grace period?
    ├─ No  → Continue monitoring
-   └─ Yes → Proceed to healing
+   └─ Yes → Proceed to notification
       │
       ▼
-5. Healing Manager attempts repair
-   ├─ Check circuit breaker status
-   ├─ Verify cooldown period elapsed
-   ├─ Identify target integration
-   ├─ Execute integration reload
-   └─ Record healing action
-   │
-   ▼
-6. Evaluate healing outcome
-   ├─ Success → Reset failure counters
-   └─ Failure → Increment counters
-      │
-      ▼
-7. Escalation (if healing failed)
+5. Notification Escalator
    ├─ Create persistent notification
-   ├─ Log to database
-   └─ Optional: Send external alert
+   └─ Optional mobile push (skipped for cloud entities)
 ```
 
 ### WebSocket Disconnect Recovery
@@ -474,11 +415,10 @@ class Entity(Base):
    └─ Resume heartbeat
    │
    ▼
-6. Catch Up on Missed Events
-   ├─ Fetch history via REST API
-   │  GET /api/history/period/<timestamp>
-   ├─ Process missed state changes
-   └─ Update state cache
+6. Re-sync State
+   ├─ Issue reporting suppressed for reconnect_settle_seconds
+   │  (an HA restart briefly blanks every entity)
+   └─ Periodic REST snapshot (GET /api/states) refreshes the cache
    │
    ▼
 7. Resume Normal Operation
@@ -522,68 +462,6 @@ CREATE TABLE health_events (
 );
 ```
 
-### Healing Actions
-
-**Table: `healing_actions`**
-```sql
-CREATE TABLE healing_actions (
-    id INTEGER PRIMARY KEY,
-    entity_id TEXT NOT NULL,
-    integration_id TEXT NOT NULL,
-    action_type TEXT NOT NULL,  -- reload, restart, etc.
-    timestamp TIMESTAMP NOT NULL,
-    success BOOLEAN NOT NULL,
-    duration_ms INTEGER,
-    error_message TEXT,
-
-    INDEX idx_entity_timestamp (entity_id, timestamp),
-    INDEX idx_integration (integration_id),
-    INDEX idx_success (success)
-);
-```
-
-### Integration Reliability
-
-**Table: `integrations`**
-```sql
-CREATE TABLE integrations (
-    id INTEGER PRIMARY KEY,
-    integration_id TEXT UNIQUE NOT NULL,
-    domain TEXT NOT NULL,
-    title TEXT NOT NULL,
-    total_reloads INTEGER DEFAULT 0,
-    successful_reloads INTEGER DEFAULT 0,
-    failed_reloads INTEGER DEFAULT 0,
-    last_reload_timestamp TIMESTAMP,
-    last_failure_timestamp TIMESTAMP,
-    circuit_breaker_trips INTEGER DEFAULT 0,
-
-    INDEX idx_integration_id (integration_id),
-    INDEX idx_domain (domain)
-);
-```
-
-### Pattern Storage
-
-**Table: `patterns`**
-```sql
-CREATE TABLE patterns (
-    id INTEGER PRIMARY KEY,
-    pattern_type TEXT NOT NULL,  -- failure, etc.
-    entity_id TEXT,
-    integration_id TEXT,
-    detected_at TIMESTAMP NOT NULL,
-    details JSON NOT NULL,
-    severity TEXT NOT NULL,  -- low, medium, high, critical
-    resolved BOOLEAN DEFAULT FALSE,
-    resolved_at TIMESTAMP,
-
-    INDEX idx_pattern_type (pattern_type),
-    INDEX idx_detected_at (detected_at),
-    INDEX idx_resolved (resolved)
-);
-```
-
 ## Home Assistant Integration
 
 ### API Architecture
@@ -597,7 +475,7 @@ HA Boss uses a hybrid approach for interacting with Home Assistant:
 - Requires persistent connection
 
 **REST API** (Secondary):
-- Service calls (reload integrations)
+- Service calls (persistent notifications, mobile push)
 - State snapshots (validation)
 - History queries (catch-up after disconnect)
 - Integration discovery
@@ -639,9 +517,6 @@ GET /api/states/<entity_id>
 POST /api/services/<domain>/<service>
   └─ Call Home Assistant service
 
-GET /api/history/period/<timestamp>
-  └─ Replay missed events after WebSocket disconnect
-
 GET /api/config
   └─ Get Home Assistant configuration
 
@@ -649,18 +524,9 @@ GET /api/config/entity_registry/list
   └─ List all registered entities
 ```
 
-**Service Calls for Healing:**
+**Service Calls for Notifications:**
 
 ```python
-# Reload specific integration
-POST /api/services/homeassistant/reload_config_entry
-{
-  "entry_id": "abc123..."  # Integration config entry ID
-}
-
-# Reload all automations
-POST /api/services/automation/reload
-
 # Create persistent notification
 POST /api/services/persistent_notification/create
 {
@@ -669,34 +535,11 @@ POST /api/services/persistent_notification/create
   "notification_id": "haboss_alert_123"
 }
 ```
+### Integration Discovery
 
-### Integration Discovery Challenge
+HA Boss maps each entity to its integration (via the entity/device registries and integration manifests). This drives cloud detection (`iot_class`) and the out-of-scope audit.
 
-**Problem:** No direct API to get integration config entry IDs (needed for reload)
-
-**Solutions** (in priority order):
-
-1. **Storage File Parsing**: Parse `.storage/core.config_entries` (most reliable)
-   - Requires filesystem access to Home Assistant
-   - Contains complete integration metadata
-   - Updated in real-time by Home Assistant
-
-2. **Entity→Device→Integration Mapping**: Map entity to device, device to config entry
-   - Use entity registry API
-   - Follow device_id to integration
-   - Works remotely without filesystem access
-
-3. **User Input**: Prompt user to manually specify entry IDs
-   - Fallback for critical integrations
-   - Documented in configuration guide
-   - Stored in config.yaml
-
-4. **WebSocket Query**: Some integrations expose via custom WebSocket commands
-   - Integration-specific
-   - Not universally available
-   - Requires per-integration implementation
-
-**Implementation:** `ha_boss/healing/integration_manager.py:IntegrationDiscovery`
+**Implementation:** `ha_boss/discovery/integration_manager.py:IntegrationDiscovery`
 
 ### Error Handling
 
@@ -707,7 +550,6 @@ POST /api/services/persistent_notification/create
 
 **Service Call Errors:**
 - 404 Not Found → Service/entity doesn't exist (log warning, don't retry)
-- Integration reload failed → Increment circuit breaker, escalate if threshold exceeded
 
 **WebSocket Errors:**
 - Connection closed → Auto-reconnect, replay missed events via REST history
@@ -767,37 +609,22 @@ for attempt in range(max_attempts):
 
 ### 1. Start Simple
 
-The MVP focuses on core monitoring and healing without unnecessary complexity:
+The core focuses on monitoring and notification without unnecessary complexity:
 - WebSocket monitoring over polling
-- Simple state tracking
-- Direct integration reloads
+- Discovery-scoped state tracking
 - Basic notifications
 
-Advanced features (pattern analysis, optimization) added incrementally after core stability proven.
+### 2. Read-Only
 
-### 2. Safety First
-
-Multiple layers of safety prevent cascading failures:
-- **Dry-run mode**: Test changes without executing
-- **Circuit breakers**: Stop retrying after threshold failures
-- **Cooldowns**: Prevent rapid retry loops
-- **Rollback capability**: Planned for future versions
-- **Graceful degradation**: Continue with reduced functionality
+HA Boss never reloads or restarts integrations; it only observes and notifies.
 
 ### 3. Fail Gracefully
 
-When auto-healing fails, escalate to the user rather than failing silently:
+When a problem is detected, notify the user rather than failing silently:
 - Clear, actionable notifications
 - Persistent notifications in Home Assistant UI
 - Detailed error logs for debugging
 - Optional external alerting (future)
-
-### 4. Learn Over Time
-
-Collect patterns to improve effectiveness:
-- Track integration reliability metrics
-- Identify recurring failure patterns
-- Optimize healing strategies based on success rates
 
 ---
 
