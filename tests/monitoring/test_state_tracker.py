@@ -269,6 +269,17 @@ class TestStateTrackerUpdates:
         assert removed_state is None
 
     @pytest.mark.asyncio
+    async def test_update_state_without_new_state_key_keeps_entity(
+        self, state_tracker: StateTracker, sample_states: list[dict]
+    ) -> None:
+        """A bare REST state (no 'new_state' key) must not be treated as a removal."""
+        with patch.object(state_tracker, "_persist_entity", new=AsyncMock()):
+            await state_tracker.initialize(sample_states)
+            await state_tracker.update_state(sample_states[0])  # REST shape, not an event
+
+        assert await state_tracker.get_state("sensor.temperature") is not None
+
+    @pytest.mark.asyncio
     async def test_update_state_missing_entity_id(self, state_tracker: StateTracker) -> None:
         """Test update_state handles missing entity_id."""
         state_data = {

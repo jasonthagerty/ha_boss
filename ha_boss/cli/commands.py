@@ -145,7 +145,10 @@ home_assistant:
 
 monitoring:
   grace_period_seconds: 300   # Wait before alerting on unavailable entity (5 min)
-  stale_threshold_seconds: 3600  # Alert if no state update within this window (1 hr)
+  # Stale detection is opt-in: list entities expected to change regularly. HA only
+  # updates last_updated on a state change, so most entities must not be listed.
+  stale_entities: []
+  stale_threshold_seconds: 3600  # stale_entities with no state change this long (1 hr)
   reconnect_settle_seconds: 120  # Stay quiet this long after a reconnect (HA restart)
   exclude:
     - "sensor.time*"

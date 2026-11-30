@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Monitored entities were evicted from the state cache every 5 minutes.** The periodic REST snapshot passed bare REST states to `StateTracker.update_state()`, which read the missing `new_state` as "entity deleted from HA". The cache was emptied right after startup and on every snapshot, so entities that were already unavailable, or that went quiet, were never checked. `update_state()` now also ignores (and logs) any payload without a `new_state` key instead of treating it as a deletion.
+
+### Changed
+
+- **Stale detection is now opt-in** (`monitoring.stale_entities`, default `[]` = off). Home Assistant only updates `last_updated` when the state changes, so with the cache fixed, a light left on, an idle scene or a steady battery level would all be flagged "stale". List only entities expected to change regularly. `stale_threshold_seconds` still sets the window for those.
+- **Expect a one-time batch of alerts after upgrading:** with the cache fixed, entities that were already `unavailable`/`unknown` are now detected. Silence expected ones with `monitoring.unavailable_ok` (powered-off devices) or `monitoring.exclude`.
+
 ### ⚠️ Upgrade note: data path is now `/data`
 
 The database and log now live under `/data` inside the container (the code default all along). `docker-compose.yml` mounts `./data:/data`, the image creates `/data`, and the example configs use `/data/ha_boss.db` and `/data/ha_boss.log`.

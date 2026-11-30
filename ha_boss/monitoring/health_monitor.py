@@ -22,7 +22,7 @@ class HealthMonitor:
     Tracks entity states and detects:
     - Unavailable entities (state = "unavailable")
     - Unknown entities (state = "unknown")
-    - Stale entities (no updates for configured threshold)
+    - Stale entities (opt-in via monitoring.stale_entities: no state change for the threshold)
 
     Respects grace periods to avoid false positives from transient issues.
     """
@@ -73,6 +73,16 @@ class HealthMonitor:
         self._running = True
         self._monitor_task = asyncio.create_task(self._monitor_loop())
         logger.info("Health monitor started")
+
+        monitoring = self.config.monitoring
+        if monitoring.stale_entities:
+            logger.info(
+                f"Stale detection on for {len(monitoring.stale_entities)} pattern(s) "
+                f"(no state change for {monitoring.stale_threshold_seconds}s): "
+                f"{', '.join(monitoring.stale_entities)}"
+            )
+        else:
+            logger.info("Stale detection off (monitoring.stale_entities is empty)")
 
     async def stop(self) -> None:
         """Stop health monitoring loop."""
@@ -185,7 +195,13 @@ class HealthMonitor:
         if state == "unknown":
             return "unknown"
 
-        # Check for stale state (no updates for threshold period)
+        # Stale check is opt-in (monitoring.stale_entities): HA only bumps
+        # last_updated on a state change, so most entities — a light left on, an
+        # idle scene, a steady battery level — legitimately go hours without one.
+        if not self.config.monitoring.is_stale_check_enabled(entity_state.entity_id):
+            return None
+
+        # Check for stale state (no state change for threshold period)
         time_since_update = datetime.now(UTC) - entity_state.last_updated
         stale_threshold = timedelta(seconds=self.config.monitoring.stale_threshold_seconds)
 

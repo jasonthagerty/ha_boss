@@ -69,7 +69,14 @@ monitoring:
   #   "sensor.critical_temperature":
   #     grace_period_seconds: 60  # 1 minute for critical sensors
 
-  # Threshold for stale entities (no update in X seconds)
+  # Stale detection is OPT-IN. Home Assistant only updates last_updated when the
+  # state changes, so a light left on, an idle scene or a steady battery level
+  # would all look "stale". List only entities expected to change regularly
+  # (glob patterns), e.g. a sensor that reports every few minutes.
+  stale_entities: []
+  #   - "sensor.outdoor_temperature"
+
+  # Alert when a stale_entities match has had no state change for this long
   stale_threshold_seconds: 3600  # 1 hour
 
   # Periodic REST API snapshot interval (seconds)

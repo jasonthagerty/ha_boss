@@ -15,7 +15,7 @@ container, has no web UI, and makes no changes to your Home Assistant.
 - **🎯 Auto-discovery** — automatically scopes monitoring to the entities referenced
   in your automations/scenes/scripts (refreshes on reload and on a timer).
 - **📣 Monitor-and-notify** — alerts when a monitored entity goes `unavailable`/
-  `unknown` or stops updating (stale), after a grace period. Sends a Home Assistant
+  `unknown` (or, opt-in per entity, stops updating), after a grace period. Sends a Home Assistant
   persistent notification and, optionally, a mobile push.
 - **☁️ Cloud-aware** — internet-dependent integrations (manifest `iot_class` of
   `cloud_polling`/`cloud_push`, e.g. PlayStation Network, Plex, Life360) get a

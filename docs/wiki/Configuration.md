@@ -151,7 +151,8 @@ Entity monitoring configuration for state tracking and health checks.
 | `exclude` | list[string] | See below | - | Entity patterns to exclude |
 | `unavailable_ok` | list[string] | `[]` | - | Entity patterns for which `unavailable` is normal (e.g. a TV that reports unavailable when off) |
 | `grace_period_seconds` | integer | `300` | ≥ 0 | Grace period before entity considered unavailable |
-| `stale_threshold_seconds` | integer | `3600` | ≥ 0 | Threshold for stale entities (no updates) |
+| `stale_entities` | list | `[]` | glob patterns | Entities to check for staleness. **Empty = stale detection off.** HA only updates `last_updated` on a state change, so list only entities expected to change regularly |
+| `stale_threshold_seconds` | integer | `3600` | ≥ 0 | Seconds without a state change before a `stale_entities` match is stale |
 | `snapshot_interval_seconds` | integer | `300` | ≥ 60 | REST API snapshot interval for validation |
 | `health_check_interval_seconds` | integer | `60` | ≥ 10 | Periodic health check interval |
 
@@ -186,7 +187,9 @@ monitoring:
   # Faster grace period for critical sensors
   grace_period_seconds: 180  # 3 minutes
 
-  # Longer stale threshold for slow-updating sensors
+  # Opt specific, regularly-reporting sensors in to stale detection
+  stale_entities:
+    - "sensor.outdoor_temperature"
   stale_threshold_seconds: 7200  # 2 hours
 
   # More frequent health checks

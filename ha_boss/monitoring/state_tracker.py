@@ -155,10 +155,18 @@ class StateTracker:
         if self.entity_discovery and not self.entity_discovery.is_entity_monitored(entity_id):
             return
 
-        new_state_data = state_data.get("new_state")
+        if "new_state" not in state_data:
+            # Not a state_changed event (e.g. a bare REST state passed by mistake).
+            # Treating it as a removal would silently evict monitored entities.
+            logger.warning(
+                f"Ignoring state update for {entity_id} without a 'new_state' key "
+                f"(expected the WebSocket state_changed event shape)"
+            )
+            return
+
+        new_state_data = state_data["new_state"]
         if new_state_data is None:
-            # Entity was explicitly removed from Home Assistant
-            # Only remove if we have this entity in cache
+            # HA sends new_state=None when an entity is removed from Home Assistant
             if entity_id in self._cache:
                 await self._remove_entity(entity_id)
             return
