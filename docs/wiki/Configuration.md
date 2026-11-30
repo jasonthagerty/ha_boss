@@ -527,7 +527,6 @@ Retry delays increase exponentially:
 | `GET /api/states` | Fetch all entity states | Per `snapshot_interval_seconds` |
 | `GET /api/states/<entity_id>` | Fetch specific entity | On-demand |
 | `POST /api/services/<domain>/<service>` | Send notifications (e.g., `persistent_notification.create`) | On issue |
-| `GET /api/history/period/<timestamp>` | Replay missed events | On reconnect |
 
 ---
 

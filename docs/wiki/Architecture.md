@@ -415,11 +415,10 @@ class Entity(Base):
    └─ Resume heartbeat
    │
    ▼
-6. Catch Up on Missed Events
-   ├─ Fetch history via REST API
-   │  GET /api/history/period/<timestamp>
-   ├─ Process missed state changes
-   └─ Update state cache
+6. Re-sync State
+   ├─ Issue reporting suppressed for reconnect_settle_seconds
+   │  (an HA restart briefly blanks every entity)
+   └─ Periodic REST snapshot (GET /api/states) refreshes the cache
    │
    ▼
 7. Resume Normal Operation
@@ -517,9 +516,6 @@ GET /api/states/<entity_id>
 
 POST /api/services/<domain>/<service>
   └─ Call Home Assistant service
-
-GET /api/history/period/<timestamp>
-  └─ Replay missed events after WebSocket disconnect
 
 GET /api/config
   └─ Get Home Assistant configuration

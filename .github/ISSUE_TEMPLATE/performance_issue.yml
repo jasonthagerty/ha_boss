@@ -20,7 +20,6 @@ body:
         - Slow command response
         - Database query performance
         - WebSocket lag or delays
-        - Pattern analysis slow
         - Other
     validations:
       required: true

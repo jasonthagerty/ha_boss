@@ -44,7 +44,6 @@ body:
         - Configuration (new options, validation)
         - Notifications (new channels, templates)
         - Database (schema, queries, storage)
-        - API (REST endpoints, WebSocket)
         - Docker/Deployment
         - Documentation
         - Multiple components
