@@ -17,6 +17,9 @@ from ha_boss.core.config import Config, load_config
 CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
 EXAMPLES = sorted([*CONFIG_DIR.glob("config*.yaml"), CONFIG_DIR / "config.yaml.example"])
 
+# Removed settings that existing deployments may still carry; load_config tolerates them.
+DEPRECATED_KEYS = {"monitoring.out_of_scope_audit"}
+
 
 def _model_in(annotation: Any) -> type[BaseModel] | None:
     """Return the pydantic model inside an annotation (X, X | None, list[X], dict[str, X])."""
@@ -79,7 +82,8 @@ def test_example_has_no_unknown_keys(path: Path) -> None:
     import yaml
 
     data = yaml.safe_load(path.read_text()) or {}
-    assert _unknown_keys(data, Config) == []
+    unknown = [k for k in _unknown_keys(data, Config) if k not in DEPRECATED_KEYS]
+    assert unknown == []
 
 
 @pytest.mark.parametrize("path", EXAMPLES, ids=lambda p: p.name)

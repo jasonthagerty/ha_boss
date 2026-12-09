@@ -20,6 +20,8 @@ healthcheck).
 - ❌ REST API + web dashboard (FastAPI/uvicorn)
 - ❌ MCP server
 - ❌ Automation analysis + usage tracking
+- ❌ Out-of-scope audit (periodic digest of unavailable entities no automation uses) —
+  superseded by Home Assistant's per-integration Health view
 
 > `core/config_service.py` was removed in Phase 6. `HealingConfig`,
 > `IntelligenceConfig`, and `OutcomeValidationConfig` no longer exist in
@@ -34,11 +36,11 @@ healthcheck).
 - `monitoring/` — `state_tracker` (in-memory cache, **scoped by discovery**),
   `health_monitor` (detects unavailable/unknown/stale + cloud-aware grace),
   `websocket_client` (events + reload-triggered discovery refresh),
-  `action_verifier`, `out_of_scope_audit`.
+  `action_verifier`.
 - `discovery/` — `entity_discovery` (auto-discovery from automations/scenes/scripts),
   `integration_classifier` (entity → `iot_class` via HA manifests, cloud detection),
   `integration_manager` (`IntegrationDiscovery`, entity→integration mapping used by
-  state_tracker and the out-of-scope audit).
+  state_tracker).
 - `notifications/` — `manager` (HA persistent + CLI + mobile-push channels),
   `templates`, `escalation` (`NotificationEscalator`, the notify facade).
 - `service/` — `main.py` orchestration (`HABossService`).

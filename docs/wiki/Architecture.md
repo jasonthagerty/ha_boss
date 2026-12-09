@@ -537,7 +537,7 @@ POST /api/services/persistent_notification/create
 ```
 ### Integration Discovery
 
-HA Boss maps each entity to its integration (via the entity/device registries and integration manifests). This drives cloud detection (`iot_class`) and the out-of-scope audit.
+HA Boss maps each entity to its integration (via the entity/device registries and integration manifests). This drives cloud detection (`iot_class`).
 
 **Implementation:** `ha_boss/discovery/integration_manager.py:IntegrationDiscovery`
 

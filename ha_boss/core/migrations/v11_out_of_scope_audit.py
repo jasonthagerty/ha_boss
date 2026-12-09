@@ -3,6 +3,9 @@
 This migration creates the ``out_of_scope_audit_status`` table used by the
 out-of-scope entity audit feature to track which entities are currently in a
 bad state so only net-new failures are reported each run.
+
+The feature was removed; the table is retained as history. Any future drop must use
+``DROP TABLE IF EXISTS`` because fresh installs never create it.
 """
 
 import logging

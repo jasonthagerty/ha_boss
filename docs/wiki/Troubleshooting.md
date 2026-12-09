@@ -2091,7 +2091,7 @@ docker-compose logs haboss | grep "sensor.temp_bedroom"
 # Look for:
 # - Entity detected as unavailable?
 # - Still within the grace period?
-# - Entity out of scope (not referenced by any automation/scene/script)?
+# - Entity not referenced by any automation/scene/script (so not monitored)?
 ```
 
 **Problem**: Why high CPU usage?

@@ -298,12 +298,9 @@ async def test_fresh_database_no_migration(fresh_database):
     # Tables should exist
     async with fresh_database.async_session() as session:
         result = await session.execute(
-            text(
-                "SELECT name FROM sqlite_master WHERE type='table' "
-                "AND name='out_of_scope_audit_status'"
-            )
+            text("SELECT name FROM sqlite_master WHERE type='table' AND name='schema_version'")
         )
-        assert result.scalar() == "out_of_scope_audit_status"
+        assert result.scalar() == "schema_version"
 
 
 @pytest.mark.asyncio

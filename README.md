@@ -24,8 +24,6 @@ container, has no web UI, and makes no changes to your Home Assistant.
   (e.g. a TV) can be marked so they aren't flagged (`monitoring.unavailable_ok`).
 - **✅ Action verification** — optionally warns if a commanded entity (turn on/off,
   cover, lock…) doesn't reach the intended state within a grace window.
-- **🗂️ Out-of-scope audit** — optional periodic digest of unavailable entities that
-  aren't used by any automation/scene/script.
 - **🐳 Docker-first** — single container, SQLite, process-based healthcheck.
 
 > HA Boss is intentionally read-only: it does **not** auto-heal, reload
@@ -79,8 +77,6 @@ monitoring:
     enabled: true             # gentler handling for cloud integrations
   action_verification:
     enabled: false
-  out_of_scope_audit:
-    enabled: false
 
 notifications:
   on_issue_detected: true     # send alerts in monitor-and-notify mode
@@ -98,8 +94,8 @@ WebSocket events ─▶ StateTracker (scoped by auto-discovery)
             IntegrationClassifier (cloud vs local, via HA manifests)
 ```
 
-Packages: `monitoring/` (state tracking, health, websocket, action verification,
-out-of-scope audit), `discovery/` (auto-discovery + cloud classification),
+Packages: `monitoring/` (state tracking, health, websocket, action verification),
+`discovery/` (auto-discovery + cloud classification),
 `notifications/`, `core/` (config, db, HA client), `service/` (orchestration),
 `cli/`.
 

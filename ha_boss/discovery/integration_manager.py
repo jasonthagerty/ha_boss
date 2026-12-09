@@ -1,8 +1,7 @@
 """Integration discovery: map Home Assistant entities to their integrations.
 
 This module provides functionality to discover and map Home Assistant entities
-to their parent integrations. Used by the state tracker and the out-of-scope
-audit to group entities by integration.
+to their parent integrations. Used by the state tracker to group entities by integration.
 """
 
 import json
