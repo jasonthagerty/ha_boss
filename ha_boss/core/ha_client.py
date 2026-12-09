@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-from datetime import datetime
 from typing import Any, cast
 
 import aiohttp
@@ -305,30 +304,6 @@ class HomeAssistantClient:
         """
         return cast(dict[str, Any], await self._request("GET", f"/api/states/{entity_id}"))
 
-    async def set_state(
-        self,
-        entity_id: str,
-        state: str,
-        attributes: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        """Set state for an entity.
-
-        Args:
-            entity_id: Entity ID
-            state: New state value
-            attributes: Optional state attributes
-
-        Returns:
-            Updated entity state dictionary
-        """
-        data: dict[str, Any] = {"state": state}
-        if attributes:
-            data["attributes"] = attributes
-
-        return cast(
-            dict[str, Any], await self._request("POST", f"/api/states/{entity_id}", data=data)
-        )
-
     async def call_service(
         self,
         domain: str,
@@ -338,21 +313,16 @@ class HomeAssistantClient:
         """Call a Home Assistant service.
 
         Args:
-            domain: Service domain (e.g., "homeassistant", "light")
-            service: Service name (e.g., "reload_config_entry", "turn_on")
+            domain: Service domain (e.g., "persistent_notification", "input_datetime").
+                HA Boss only targets notification domains and its own helpers; it does
+                not change Home Assistant configuration or the entities it monitors.
+            service: Service name (e.g., "create", "set_datetime")
             service_data: Optional service_call data
 
         Returns:
             Service call response (may be None for some services)
 
         Example:
-            # Reload integration
-            await client.call_service(
-                "homeassistant",
-                "reload_config_entry",
-                {"entry_id": "abc123"}
-            )
-
             # Create notification
             await client.call_service(
                 "persistent_notification",
@@ -373,96 +343,6 @@ class HomeAssistantClient:
             one per service domain (the shape ``/api/services`` returns).
         """
         return cast(list[dict[str, Any]], await self._request("GET", "/api/services"))
-
-    async def get_history(
-        self,
-        filter_entity_id: str | None = None,
-        start_time: datetime | None = None,
-        end_time: datetime | None = None,
-    ) -> list[list[dict[str, Any]]]:
-        """Get state history.
-
-        Args:
-            filter_entity_id: Optional entity ID to filter
-            start_time: Optional start time (ISO format)
-            end_time: Optional end time (ISO format)
-
-        Returns:
-            History data grouped by entity
-        """
-        # Build endpoint with query parameters
-        endpoint = "/api/history/period"
-
-        if start_time:
-            endpoint += f"/{start_time.isoformat()}"
-
-        params = []
-        if filter_entity_id:
-            params.append(f"filter_entity_id={filter_entity_id}")
-        if end_time:
-            params.append(f"end_time={end_time.isoformat()}")
-
-        if params:
-            endpoint += "?" + "&".join(params)
-
-        return cast(list[list[dict[str, Any]]], await self._request("GET", endpoint))
-
-    async def get_error_log(self) -> str:
-        """Get Home Assistant error log.
-
-        Returns:
-            Error log as string
-        """
-        await self._ensure_session()
-        assert self._session is not None
-
-        url = f"{self.base_url}/api/error_log"
-        async with self._session.get(url) as response:
-            response.raise_for_status()
-            return await response.text()
-
-    async def fire_event(
-        self,
-        event_type: str,
-        event_data: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        """Fire a custom event.
-
-        Args:
-            event_type: Event type name
-            event_data: Optional event data
-
-        Returns:
-            Event response
-        """
-        endpoint = f"/api/events/{event_type}"
-        return cast(dict[str, Any], await self._request("POST", endpoint, data=event_data))
-
-    async def reload_integration(self, entry_id: str) -> None:
-        """Reload a specific integration by entry ID.
-
-        Args:
-            entry_id: Integration config entry ID
-
-        Raises:
-            HomeAssistantAPIError: If reload fails
-        """
-        await self.call_service(
-            "homeassistant",
-            "reload_config_entry",
-            {"entry_id": entry_id},
-        )
-        logger.info(f"Triggered reload for integration entry_id={entry_id}")
-
-    async def reload_automations(self) -> None:
-        """Reload all automations."""
-        await self.call_service("automation", "reload")
-        logger.info("Triggered automation reload")
-
-    async def restart_homeassistant(self) -> None:
-        """Restart Home Assistant (use with caution!)."""
-        logger.warning("Triggering Home Assistant restart")
-        await self.call_service("homeassistant", "restart")
 
     async def create_persistent_notification(
         self,
@@ -485,72 +365,6 @@ class HomeAssistantClient:
             data["notification_id"] = notification_id
 
         await self.call_service("persistent_notification", "create", data)
-
-    async def create_automation(
-        self,
-        automation_config: dict[str, Any],
-    ) -> dict[str, Any]:
-        """Create a new automation in Home Assistant.
-
-        Uses the automation editor API to create a new automation.
-
-        Args:
-            automation_config: Automation configuration dict containing:
-                - alias: Automation name (required)
-                - trigger: List of triggers (required)
-                - action: List of actions (required)
-                - condition: List of conditions (optional)
-                - mode: Execution mode (optional, default: single)
-                - description: Automation description (optional)
-
-        Returns:
-            Created automation data with ID
-
-        Raises:
-            HomeAssistantAPIError: If creation fails
-            ValueError: If automation_config is invalid
-
-        Example:
-            >>> config = {
-            ...     "alias": "Turn on lights",
-            ...     "trigger": [{"platform": "state", "entity_id": "binary_sensor.motion"}],
-            ...     "action": [{"service": "light.turn_on", "target": {"entity_id": "light.living_room"}}]
-            ... }
-            >>> result = await client.create_automation(config)
-            >>> print(result["id"])  # Automation ID
-        """
-        # Validate required fields
-        if "alias" not in automation_config:
-            raise ValueError("Automation must have an 'alias' field")
-        if "trigger" not in automation_config:
-            raise ValueError("Automation must have a 'trigger' field")
-        if "action" not in automation_config:
-            raise ValueError("Automation must have an 'action' field")
-
-        # Generate a unique ID for the automation
-        import time
-
-        automation_id = str(int(time.time() * 1000))
-
-        # Use the config/automation/config API to create the automation
-        await self._ensure_session()
-        assert self._session is not None
-
-        url = f"{self.base_url}/api/config/automation/config/{automation_id}"
-        async with self._session.post(url, json=automation_config) as response:
-            if response.status == 200:
-                result = await response.json()
-                # Add the ID to the result
-                result["id"] = automation_id
-                return cast(dict[str, Any], result)
-            elif response.status == 400:
-                error_text = await response.text()
-                raise HomeAssistantAPIError(f"Invalid automation configuration: {error_text}")
-            else:
-                error_text = await response.text()
-                raise HomeAssistantAPIError(
-                    f"Failed to create automation (HTTP {response.status}): {error_text}"
-                )
 
 
 async def create_ha_client(config: Config, instance_id: str | None = None) -> HomeAssistantClient:
