@@ -187,8 +187,14 @@ class TestHABossServiceStart:
             assert service.health_checks_performed["default"] == 0
 
     @staticmethod
-    async def _start_with_mocked_components(service: HABossService, client: AsyncMock) -> None:
-        """Start the service with every component mocked except the integration classifier."""
+    async def _start_with_mocked_components(
+        service: HABossService, client: AsyncMock, spawned: list[str] | None = None
+    ) -> None:
+        """Start the service with every component mocked except the integration classifier.
+
+        Background tasks are not run; when ``spawned`` is given, the name of each
+        coroutine handed to ``asyncio.create_task`` is appended to it.
+        """
         with (
             patch("ha_boss.service.main.Database") as mock_db_class,
             patch("ha_boss.core.ha_client.HomeAssistantClient", return_value=client),
@@ -221,6 +227,8 @@ class TestHABossServiceStart:
             mock_entity_discovery.return_value = mock_entity_disc
 
             def discard_task(coro: Any, *args: Any, **kwargs: Any) -> MagicMock:
+                if spawned is not None:
+                    spawned.append(coro.__name__)
                 coro.close()
                 return MagicMock()
 
@@ -247,8 +255,12 @@ class TestHABossServiceStart:
 
         service.config.monitoring.cloud_handling.enabled = False
         registry = [{"entity_id": "light.kitchen", "platform": "hue", "config_entry_id": "abc"}]
+        spawned: list[str] = []
 
-        await self._start_with_mocked_components(service, self._client(registry))
+        await self._start_with_mocked_components(service, self._client(registry), spawned)
+
+        # The periodic refresh isn't gated on cloud handling either.
+        assert "_periodic_classifier_refresh" in spawned
 
         classifier = service.integration_classifiers["default"]
         assert isinstance(classifier, IntegrationClassifier)
@@ -265,11 +277,14 @@ class TestHABossServiceStart:
         from ha_boss.discovery.integration_classifier import IntegrationClassifier
         from ha_boss.service.main import ServiceState
 
+        spawned: list[str] = []
         await self._start_with_mocked_components(
-            service, self._client(RuntimeError("registry unavailable"))
+            service, self._client(RuntimeError("registry unavailable")), spawned
         )
 
         assert service.state == ServiceState.RUNNING
+        # The periodic refresh is still scheduled, so links/cloud handling recover.
+        assert "_periodic_classifier_refresh" in spawned
         classifier = service.integration_classifiers["default"]
         assert isinstance(classifier, IntegrationClassifier)
         assert classifier.integration_url_for("light.kitchen") is None

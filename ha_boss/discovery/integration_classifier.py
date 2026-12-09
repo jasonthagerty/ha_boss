@@ -132,6 +132,10 @@ class IntegrationClassifier:
         (``/config/integrations/integration/<domain>?config_entry=<entry_id>``), where
         the entry's ⋮ menu offers "Health". Independent of ``cloud_handling.enabled``.
 
+        The domain comes from the entity registry's ``platform``, which matches the
+        integration domain for virtually all integrations; if one ever differs, HA shows
+        its "integration not found" page rather than the entry.
+
         Args:
             entity_id: Entity to look up.
 

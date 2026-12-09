@@ -20,6 +20,9 @@ _ACK_ACTION_PREFIX = "HABOSS_ACK::"
 
 # Markdown link `[text](url)`; reduced to its text in plain-text mobile pushes.
 _MARKDOWN_LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+# A whole line that carries a markdown link (e.g. the integration link in issue alerts).
+_MARKDOWN_LINK_LINE = re.compile(r"^[^\n]*\[[^\]]+\]\([^)]*\)[^\n]*$", re.MULTILINE)
+_PUSH_TAP_HINT = "Tap to open the integration in Home Assistant."
 
 
 class NotificationChannel(StrEnum):
@@ -299,6 +302,11 @@ class NotificationManager:
             logger.info(f"[DRY RUN] Would send mobile push to {services}: {title}")
             return
 
+        integration_url = (context.extra or {}).get("integration_url")
+        if integration_url:
+            # The push itself opens the link, so swap the link line for a tap hint
+            # instead of leaving "Open integration…" text that can't be tapped.
+            message = _MARKDOWN_LINK_LINE.sub(_PUSH_TAP_HINT, message)
         plain_message = self._strip_markdown(message)
         data = {
             "tag": notification_id,
@@ -307,7 +315,6 @@ class NotificationManager:
             ],
         }
         # Tapping the push opens the affected integration (iOS: url, Android: clickAction).
-        integration_url = (context.extra or {}).get("integration_url")
         if integration_url:
             data["url"] = integration_url
             data["clickAction"] = integration_url

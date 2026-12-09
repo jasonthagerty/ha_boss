@@ -561,7 +561,9 @@ class TestMobilePush:
         assert data["tag"]
         assert data["actions"][0]["title"] == "Acknowledge"
         body = pushes[0].args[2]["message"]
-        assert "Open integration in Home Assistant" in body
+        assert "Tap to open the integration in Home Assistant." in body
+        assert "Open integration in Home Assistant" not in body
+        assert "Health" not in body
         assert "](" not in body and url not in body
 
     @pytest.mark.asyncio
