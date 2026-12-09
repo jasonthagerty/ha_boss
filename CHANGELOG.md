@@ -24,12 +24,15 @@ The database and log now live under `/data` inside the container (the code defau
 
 Images built before this change don't have the symlink: on those, update the mount and the config paths together.
 
+### Removed
+
+- **Out-of-scope audit** (`monitoring.out_of_scope_audit`): superseded by Home Assistant's per-integration Health view (unavailable entities, repairs, log errors). HA Boss stays focused on entities automations depend on. A leftover `monitoring.out_of_scope_audit:` block in an existing config is still accepted and ignored, with a deprecation warning. The `out_of_scope_audit_status` table (migration v11) is left in place, unused, on upgraded databases; fresh installs no longer create it.
+
 ### Added
 
 - **Monitor-and-notify mode** (`notifications.on_issue_detected`, default off): alert when an entity is detected unavailable/stale even while auto-healing is disabled, and clear the alert on recovery. Lets HA Boss surface stuck/offline entities without performing any reloads.
 - **Mobile push channel** (`notifications.mobile_push_services`, default `[]`): also deliver WARNING+ notifications to one or more `notify` entities via `notify.send_message` (e.g. the HA companion app). Severity-routed and de-duplicated per entity.
 - **Action verification** (`monitoring.action_verification`, default off): after a state-changing service call (`turn_on`/`turn_off`, `cover` open/close, `lock`/`unlock`, `homeassistant.turn_*`), verify the target entity reaches the intended state within `delay_seconds` (default 30); if not, send a WARNING notification. Generic across automations; latest command supersedes pending checks per entity.
-- **Out-of-scope audit** (`monitoring.out_of_scope_audit`, default off): periodic digest of entities that are unavailable but not referenced by any automation/scene/script. Reports only net-new failures; chronic ones (older than `chronic_threshold_seconds`) are summarised as a count. Persistent-notification only (never mobile). Adds DB schema v11 (`out_of_scope_audit_status`).
 
 - **"All Instances" Aggregate Mode**: API endpoints now support aggregating data across all configured Home Assistant instances
   - New default behavior: `instance_id` defaults to `"all"` when omitted

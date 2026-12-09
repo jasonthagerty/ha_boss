@@ -27,7 +27,6 @@ if TYPE_CHECKING:
     from ha_boss.discovery.integration_classifier import IntegrationClassifier
     from ha_boss.monitoring.action_verifier import ActionVerifier
     from ha_boss.monitoring.deep_selftest import DeepSelfTest
-    from ha_boss.monitoring.out_of_scope_audit import OutOfScopeAuditor
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +75,6 @@ class HABossService:
         self.integration_classifiers: dict[str, IntegrationClassifier | None] = {}
         self.notification_managers: dict[str, NotificationManager] = {}
         self.escalation_managers: dict[str, NotificationEscalator] = {}
-        self.out_of_scope_auditors: dict[str, OutOfScopeAuditor] = {}
         self.action_verifiers: dict[str, ActionVerifier] = {}
         self.deep_selftests: dict[str, DeepSelfTest] = {}
 
@@ -321,30 +319,6 @@ class HABossService:
         )
         logger.info(f"[{instance_id}] ✓ Escalation manager initialized")
 
-        # 9g. Initialize out-of-scope auditor (if enabled)
-        if self.config.monitoring.out_of_scope_audit.enabled:
-            try:
-                from ha_boss.monitoring.out_of_scope_audit import OutOfScopeAuditor
-
-                logger.info(f"[{instance_id}] Initializing out-of-scope auditor...")
-                if self.database is None:
-                    raise RuntimeError("Database must be initialized before creating auditor")
-                self.out_of_scope_auditors[instance_id] = OutOfScopeAuditor(
-                    ha_client=self.ha_clients[instance_id],
-                    entity_discovery=self.entity_discoveries.get(instance_id),
-                    integration_discovery=self.integration_discoveries.get(instance_id),
-                    database=self.database,
-                    notification_manager=self.notification_managers[instance_id],
-                    config=self.config,
-                    instance_id=instance_id,
-                )
-                logger.info(f"[{instance_id}] ✓ Out-of-scope auditor initialized")
-            except Exception as e:
-                logger.warning(
-                    f"[{instance_id}] Failed to initialize out-of-scope auditor: {e}. "
-                    "Audit feature disabled for this instance."
-                )
-
         # 9h. Initialize action verifier (if enabled)
         if self.config.monitoring.action_verification.enabled:
             try:
@@ -552,7 +526,6 @@ class HABossService:
         # which creates its own listening loop. HealthMonitor likewise runs its own
         # loop per instance.
         refresh_interval = self.config.monitoring.auto_discovery.refresh_interval_seconds
-        audit_cfg = self.config.monitoring.out_of_scope_audit
 
         for instance_id in self.websocket_clients:
             self._spawn(
@@ -565,16 +538,6 @@ class HABossService:
                 self._spawn(
                     entity_discovery.start_periodic_refresh(refresh_interval),
                     f"periodic_discovery_refresh_{instance_id}",
-                )
-
-            if (
-                instance_id in self.out_of_scope_auditors
-                and audit_cfg.enabled
-                and audit_cfg.interval_seconds > 0
-            ):
-                self._spawn(
-                    self._periodic_out_of_scope_audit(instance_id),
-                    f"periodic_out_of_scope_audit_{instance_id}",
                 )
 
             # Same cadence as entity discovery
@@ -648,32 +611,6 @@ class HABossService:
             self.config.monitoring.snapshot_interval_seconds,
             run_once,
             run_first=True,
-        )
-
-    async def _periodic_out_of_scope_audit(self, instance_id: str) -> None:
-        """Periodically run the out-of-scope entity audit.
-
-        Args:
-            instance_id: Home Assistant instance identifier
-        """
-
-        async def run_once() -> bool | None:
-            auditor = self.out_of_scope_auditors.get(instance_id)
-            if auditor is None:
-                return False
-            stats = await auditor.run_audit()
-            logger.info(
-                f"[{instance_id}] Out-of-scope audit: "
-                f"{stats.get('new_count', 0)} new, "
-                f"{stats.get('chronic_count', 0)} chronic, "
-                f"{stats.get('recovered_count', 0)} recovered"
-            )
-            return None
-
-        await self._run_periodic(
-            f"[{instance_id}] out-of-scope audit",
-            self.config.monitoring.out_of_scope_audit.interval_seconds,
-            run_once,
         )
 
     async def _periodic_classifier_refresh(self, instance_id: str, interval: float) -> None:
@@ -1137,7 +1074,6 @@ class HABossService:
                     logger.error(f"[{instance_id}] Error shutting down action verifier: {e}")
 
             # Remove new components from dictionaries
-            self.out_of_scope_auditors.pop(instance_id, None)
             self.action_verifiers.pop(instance_id, None)
 
         # Close database (shared)

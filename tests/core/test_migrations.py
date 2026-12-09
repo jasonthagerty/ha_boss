@@ -298,12 +298,19 @@ async def test_fresh_database_no_migration(fresh_database):
     # Tables should exist
     async with fresh_database.async_session() as session:
         result = await session.execute(
+            text("SELECT name FROM sqlite_master WHERE type='table' AND name='schema_version'")
+        )
+        assert result.scalar() == "schema_version"
+
+        # The retired out-of-scope audit table is not created on fresh installs
+        # (it only survives on databases upgraded through migration v11).
+        result = await session.execute(
             text(
-                "SELECT name FROM sqlite_master WHERE type='table' "
-                "AND name='out_of_scope_audit_status'"
+                "SELECT name FROM sqlite_master "
+                "WHERE type='table' AND name='out_of_scope_audit_status'"
             )
         )
-        assert result.scalar() == "out_of_scope_audit_status"
+        assert result.scalar() is None
 
 
 @pytest.mark.asyncio

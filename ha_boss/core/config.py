@@ -1,6 +1,7 @@
 """Configuration management with Pydantic."""
 
 import fnmatch
+import logging
 import os
 from pathlib import Path
 from typing import Any, Literal
@@ -10,6 +11,8 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from ha_boss.core.exceptions import ConfigurationError
+
+logger = logging.getLogger(__name__)
 
 
 class HomeAssistantInstance(BaseModel):
@@ -186,33 +189,6 @@ class EntityOverride(BaseModel):
     )
 
 
-class OutOfScopeAuditConfig(BaseSettings):
-    """Configuration for the out-of-scope entity audit."""
-
-    enabled: bool = Field(
-        default=False,
-        description="Enable periodic audit of out-of-scope entities",
-    )
-    interval_seconds: int = Field(
-        default=86400,
-        description="Audit interval in seconds (default: 1 day)",
-        ge=0,
-    )
-    chronic_threshold_seconds: int = Field(
-        default=259200,
-        description="Seconds before an entity is considered chronically unavailable (default: 3 days)",
-        ge=0,
-    )
-    include_stale: bool = Field(
-        default=False,
-        description="Include stale entities (no update within stale_threshold_seconds) in audit",
-    )
-    group_by_integration: bool = Field(
-        default=True,
-        description="Group digest by integration (domain fallback if mapping unavailable)",
-    )
-
-
 class CloudHandlingConfig(BaseSettings):
     """Handling for internet-dependent (cloud) integrations.
 
@@ -337,12 +313,6 @@ class MonitoringConfig(BaseSettings):
         description="Auto-discovery configuration",
     )
 
-    # Out-of-scope entity audit configuration
-    out_of_scope_audit: OutOfScopeAuditConfig = Field(
-        default_factory=OutOfScopeAuditConfig,
-        description="Periodic audit of entities not in the monitored set",
-    )
-
     # Action verification configuration
     action_verification: ActionVerificationConfig = Field(
         default_factory=ActionVerificationConfig,
@@ -360,6 +330,24 @@ class MonitoringConfig(BaseSettings):
         default_factory=dict,
         description="Per-entity configuration overrides",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def drop_removed_out_of_scope_audit(cls, data: Any) -> Any:
+        """Tolerate the removed ``out_of_scope_audit`` key in existing configs.
+
+        The out-of-scope audit feature was removed (superseded by Home Assistant's
+        per-integration Health view). Old config files that still carry the block
+        are accepted; the block is ignored with a deprecation warning.
+        """
+        if isinstance(data, dict) and "out_of_scope_audit" in data:
+            logger.warning(
+                "monitoring.out_of_scope_audit is deprecated and ignored: the out-of-scope "
+                "audit was removed (see Home Assistant's per-integration Health view). "
+                "You can delete this block from your config."
+            )
+            data = {k: v for k, v in data.items() if k != "out_of_scope_audit"}
+        return data
 
     def get_entity_grace_period(self, entity_id: str, is_cloud: bool = False) -> int:
         """Get grace period for entity, checking overrides first.

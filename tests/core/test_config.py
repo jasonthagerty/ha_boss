@@ -296,3 +296,55 @@ def test_grace_period_cloud_disabled_uses_default():
     cfg = MonitoringConfig(grace_period_seconds=300)
     cfg.cloud_handling.enabled = False
     assert cfg.get_entity_grace_period("sensor.x", is_cloud=True) == 300
+
+
+def test_monitoring_shim_env_var_tolerated(tmp_path, monkeypatch):
+    """MONITORING__OUT_OF_SCOPE_AUDIT__ENABLED from an old .env does not break loading."""
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(
+        yaml.dump({"home_assistant": {"url": "http://homeassistant.local:8123", "token": "t"}})
+    )
+    monkeypatch.setenv("MONITORING__OUT_OF_SCOPE_AUDIT__ENABLED", "true")
+
+    config = load_config(config_file)
+
+    assert not hasattr(config.monitoring, "out_of_scope_audit")
+
+
+def test_monitoring_typo_key_still_rejected(tmp_path):
+    """The shim only tolerates the removed key; other unknown keys are still rejected."""
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(
+        yaml.dump(
+            {
+                "home_assistant": {"url": "http://homeassistant.local:8123", "token": "t"},
+                "monitoring": {"out_of_scope_audt": {"enabled": True}},
+            }
+        )
+    )
+
+    with pytest.raises(ConfigurationError):
+        load_config(config_file)
+
+
+def test_load_config_tolerates_removed_out_of_scope_audit(tmp_path, caplog):
+    """A config still carrying monitoring.out_of_scope_audit loads (key ignored, warns)."""
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(
+        yaml.dump(
+            {
+                "home_assistant": {"url": "http://homeassistant.local:8123", "token": "t"},
+                "monitoring": {
+                    "grace_period_seconds": 120,
+                    "out_of_scope_audit": {"enabled": True, "interval_seconds": 3600},
+                },
+            }
+        )
+    )
+
+    with caplog.at_level("WARNING", logger="ha_boss.core.config"):
+        config = load_config(config_file)
+
+    assert config.monitoring.grace_period_seconds == 120
+    assert not hasattr(config.monitoring, "out_of_scope_audit")
+    assert "out_of_scope_audit is deprecated" in caplog.text

@@ -11,7 +11,6 @@ class NotificationType(StrEnum):
 
     CONNECTION_ERROR = "connection_error"
     ISSUE_DETECTED = "issue_detected"
-    OUT_OF_SCOPE_AUDIT = "out_of_scope_audit"
     ACTION_VERIFICATION_FAILED = "action_verification_failed"
     SELF_CHECK = "self_check"
 
@@ -244,73 +243,6 @@ class ConnectionErrorTemplate(NotificationTemplate):
         return title, message
 
 
-class OutOfScopeAuditTemplate(NotificationTemplate):
-    """Template for out-of-scope entity audit digest notifications."""
-
-    @staticmethod
-    def render(context: NotificationContext) -> tuple[str, str]:
-        """Render out-of-scope audit digest notification.
-
-        Expects the following keys in ``context.stats``:
-
-        - ``new_failures`` (list[dict]): Each dict has ``entity_id``, ``state``,
-          ``group`` (integration/domain), and ``first_unavailable_at`` (ISO string).
-        - ``chronic_count`` (int): Number of entities suppressed as chronic.
-        - ``total_out_of_scope`` (int): Total out-of-scope entity count.
-
-        Args:
-            context: Notification context
-
-        Returns:
-            Tuple of (title, message)
-        """
-        title = "🗂️ HA Boss: Out-of-Scope Audit"
-        stats = context.stats or {}
-
-        new_failures: list[dict[str, Any]] = stats.get("new_failures", [])
-        chronic_count: int = stats.get("chronic_count", 0)
-        total_out_of_scope: int = stats.get("total_out_of_scope", 0)
-
-        lines: list[str] = [
-            f"**Out-of-Scope Entity Audit** ({total_out_of_scope} total unmonitored)",
-            "",
-        ]
-
-        if new_failures:
-            # Group failures by integration/domain
-            groups: dict[str, list[dict[str, Any]]] = {}
-            for failure in new_failures:
-                group = failure.get("group", "unknown")
-                groups.setdefault(group, []).append(failure)
-
-            lines.append("**New Unavailable Entities:**")
-            for group_name, entities in sorted(groups.items()):
-                lines.append(f"  **{group_name}** ({len(entities)}):")
-                for entity in entities:
-                    state = entity.get("state", "unavailable")
-                    entity_id = entity.get("entity_id", "unknown")
-                    lines.append(f"    - `{entity_id}` ({state})")
-            lines.append("")
-
-        if chronic_count > 0:
-            lines.append(
-                f"*{chronic_count} chronically-unavailable "
-                f"{'entity' if chronic_count == 1 else 'entities'} suppressed "
-                f"(already reported, still unavailable).*"
-            )
-            lines.append("")
-
-        if not new_failures and chronic_count == 0:
-            lines.append("No new unavailable entities detected.")
-            lines.append("")
-
-        lines.append("HA Boss monitors only entities referenced by automations/scenes/scripts.")
-        lines.append("These entities are outside that monitored set.")
-
-        message = "\n".join(lines)
-        return title, message
-
-
 class ActionVerificationFailedTemplate(NotificationTemplate):
     """Template for action-verification-failed notifications.
 
@@ -395,7 +327,6 @@ class TemplateRegistry:
     _templates: dict[NotificationType, type[NotificationTemplate]] = {
         NotificationType.CONNECTION_ERROR: ConnectionErrorTemplate,
         NotificationType.ISSUE_DETECTED: IssueDetectedTemplate,
-        NotificationType.OUT_OF_SCOPE_AUDIT: OutOfScopeAuditTemplate,
         NotificationType.ACTION_VERIFICATION_FAILED: ActionVerificationFailedTemplate,
         NotificationType.SELF_CHECK: SelfCheckTemplate,
     }
