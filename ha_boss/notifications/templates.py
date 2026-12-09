@@ -195,6 +195,16 @@ class IssueDetectedTemplate(NotificationTemplate):
         else:
             lines.append(f"Status: **{issue}**.")
 
+        integration_url = (context.extra or {}).get("integration_url")
+        if integration_url:
+            lines.extend(
+                [
+                    "",
+                    f"[Open integration in Home Assistant]({integration_url}) "
+                    "(⋮ → Health shows details on HA 2026.12+)",
+                ]
+            )
+
         lines.extend(
             [
                 "",

@@ -16,6 +16,8 @@ entity as non-cloud, so callers fall back to default behaviour.
 """
 
 import logging
+from typing import Any
+from urllib.parse import quote
 
 from sqlalchemy import update
 
@@ -54,37 +56,58 @@ class IntegrationClassifier:
         self._entity_iot_class: dict[str, str] = {}
         # integration domain -> iot_class
         self._domain_iot_class: dict[str, str] = {}
+        # entity_id -> (integration domain, config_entry_id or None)
+        self._entity_integration: dict[str, tuple[str, str | None]] = {}
 
     async def refresh(self) -> int:
         """Rebuild the entity→iot_class map from HA manifests + entity registry.
+
+        The two calls are independent: if the manifest call fails, the last-known
+        domain→iot_class map is reused (empty on the first refresh) and the
+        entity→integration map, used for notification links, is still rebuilt.
 
         Returns:
             Number of entities with a resolved iot_class.
 
         Raises:
-            Exception: Propagates WS/transport errors so the caller can decide
-                whether to continue without classification.
+            Exception: Propagates entity-registry WS/transport errors so the caller
+                can decide whether to continue without classification.
         """
-        manifests = await self.ha_client.get_integration_manifests()
+        manifests: list[dict[str, Any]] | None
+        try:
+            manifests = await self.ha_client.get_integration_manifests()
+        except Exception as e:
+            manifests = None
+            logger.warning(
+                f"[{self.instance_id}] Failed to fetch integration manifests; "
+                f"keeping last-known iot_class values: {e}"
+            )
+
         domain_iot: dict[str, str] = {}
-        for manifest in manifests:
-            domain = manifest.get("domain")
-            iot_class = manifest.get("iot_class")
-            if domain and iot_class:
-                domain_iot[domain] = iot_class
+        if manifests is not None:
+            for manifest in manifests:
+                domain = manifest.get("domain")
+                iot_class = manifest.get("iot_class")
+                if domain and iot_class:
+                    domain_iot[domain] = iot_class
+        else:
+            domain_iot = dict(self._domain_iot_class)
 
         registry = await self.ha_client.get_entity_registry()
         entity_iot: dict[str, str] = {}
+        entity_integration: dict[str, tuple[str, str | None]] = {}
         for entry in registry:
             entity_id = entry.get("entity_id")
             platform = entry.get("platform")
             if entity_id and platform:
+                entity_integration[entity_id] = (platform, entry.get("config_entry_id"))
                 iot_class = domain_iot.get(platform)
                 if iot_class:
                     entity_iot[entity_id] = iot_class
 
         self._domain_iot_class = domain_iot
         self._entity_iot_class = entity_iot
+        self._entity_integration = entity_integration
 
         cloud_classes = set(self.config.monitoring.cloud_handling.iot_classes)
         cloud_count = sum(1 for c in entity_iot.values() if c in cloud_classes)
@@ -93,7 +116,7 @@ class IntegrationClassifier:
             f"classified across {len(domain_iot)} integrations ({cloud_count} cloud)"
         )
 
-        if self.database is not None:
+        if manifests is not None and self.database is not None:
             await self._persist_iot_classes(domain_iot)
 
         return len(entity_iot)
@@ -101,6 +124,29 @@ class IntegrationClassifier:
     def iot_class_for(self, entity_id: str) -> str | None:
         """Return the iot_class for an entity, or None if unknown."""
         return self._entity_iot_class.get(entity_id)
+
+    def integration_url_for(self, entity_id: str) -> str | None:
+        """Return a relative Home Assistant frontend URL for an entity's integration.
+
+        Points at the integration page with the entity's config entry highlighted
+        (``/config/integrations/integration/<domain>?config_entry=<entry_id>``), where
+        the entry's ⋮ menu offers "Health". Independent of ``cloud_handling.enabled``.
+
+        Args:
+            entity_id: Entity to look up.
+
+        Returns:
+            The URL, without the ``config_entry`` query when the entity has no config
+            entry, or None when the entity's integration is unknown.
+        """
+        integration = self._entity_integration.get(entity_id)
+        if integration is None:
+            return None
+        platform, config_entry_id = integration
+        url = f"/config/integrations/integration/{quote(platform, safe='')}"
+        if config_entry_id:
+            url += f"?config_entry={quote(config_entry_id, safe='')}"
+        return url
 
     def is_cloud(self, entity_id: str) -> bool:
         """Whether an entity belongs to a cloud (internet-dependent) integration.

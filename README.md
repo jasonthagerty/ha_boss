@@ -16,7 +16,9 @@ container, has no web UI, and makes no changes to your Home Assistant.
   in your automations/scenes/scripts (refreshes on reload and on a timer).
 - **📣 Monitor-and-notify** — alerts when a monitored entity goes `unavailable`/
   `unknown` (or, opt-in per entity, stops updating), after a grace period. Sends a Home Assistant
-  persistent notification and, optionally, a mobile push.
+  persistent notification and, optionally, a mobile push. Each alert links to the
+  affected integration's page in Home Assistant (⋮ → Health shows details on HA
+  2026.12+). `/config` pages are admin-only, so the link needs an admin HA user.
 - **☁️ Cloud-aware** — internet-dependent integrations (manifest `iot_class` of
   `cloud_polling`/`cloud_push`, e.g. PlayStation Network, Plex, Life360) get a
   longer grace and no mobile push, so external blips don't page you.

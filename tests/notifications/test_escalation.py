@@ -93,6 +93,32 @@ async def test_notify_issue_detected_cloud_suppresses_mobile(issue_detect_config
 
 
 @pytest.mark.asyncio
+async def test_notify_issue_detected_passes_integration_url(issue_detect_config, mock_ha_client):
+    """The issue's integration URL reaches the notification context; absent → no extra."""
+    nm = NotificationManager(issue_detect_config, mock_ha_client)
+    escalator = NotificationEscalator(issue_detect_config, nm)
+    escalator.notification_manager.notify = AsyncMock()
+    url = "/config/integrations/integration/hue?config_entry=abc"
+
+    await escalator.notify_issue_detected(
+        HealthIssue(
+            entity_id="light.kitchen",
+            issue_type="unavailable",
+            detected_at=datetime.now(UTC),
+            integration_url=url,
+        )
+    )
+    assert escalator.notification_manager.notify.call_args.args[0].extra == {"integration_url": url}
+
+    await escalator.notify_issue_detected(
+        HealthIssue(
+            entity_id="light.other", issue_type="unavailable", detected_at=datetime.now(UTC)
+        )
+    )
+    assert escalator.notification_manager.notify.call_args.args[0].extra is None
+
+
+@pytest.mark.asyncio
 async def test_notify_issue_detected_noncloud_uses_default_routing(
     issue_detect_config, mock_ha_client
 ):
