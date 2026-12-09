@@ -15,6 +15,7 @@ from ha_boss.monitoring.health_monitor import (
     create_health_monitor,
 )
 from ha_boss.monitoring.state_tracker import EntityState, StateTracker
+from ha_boss.service.main import HABossService
 
 
 @pytest.fixture
@@ -44,6 +45,7 @@ async def mock_state_tracker() -> StateTracker:
     """Create a mock state tracker."""
     tracker = MagicMock(spec=StateTracker)
     tracker.instance_id = "default"
+    tracker.entity_discovery = None  # discovery off unless a test opts in
     tracker.get_all_states = AsyncMock(return_value={})
     tracker.get_state = AsyncMock(return_value=None)
     return tracker
@@ -212,6 +214,43 @@ class TestHealthMonitorDetection:
 
         assert health_monitor._detect_issue_type(entity_state) == "unavailable"
 
+    def test_unavailable_ok_also_suppresses_unknown(self, health_monitor: HealthMonitor) -> None:
+        """A device whose 'unavailable' is expected must not alert just for reporting unknown."""
+        health_monitor.config.monitoring.unavailable_ok = ["media_player.*"]
+        now = datetime.now(UTC)
+        tv = EntityState(entity_id="media_player.tv", state="unknown", last_updated=now)
+        other = EntityState(entity_id="sensor.b", state="unknown", last_updated=now)
+
+        assert health_monitor._detect_issue_type(tv) is None
+        assert health_monitor._detect_issue_type(other) == "unknown"
+
+    @pytest.mark.parametrize("entity_id", ["button.restart_router", "scene.movie_night"])
+    def test_unknown_ok_domains_suppress_unknown(
+        self, health_monitor: HealthMonitor, entity_id: str
+    ) -> None:
+        """Stateless domains stay 'unknown' until first used; that is not an issue."""
+        state = EntityState(entity_id=entity_id, state="unknown", last_updated=datetime.now(UTC))
+        assert health_monitor._detect_issue_type(state) is None
+
+    def test_unknown_ok_domains_do_not_suppress_unavailable(
+        self, health_monitor: HealthMonitor
+    ) -> None:
+        """A button that goes unavailable is still a real problem."""
+        state = EntityState(
+            entity_id="button.restart_router", state="unavailable", last_updated=datetime.now(UTC)
+        )
+        assert health_monitor._detect_issue_type(state) == "unavailable"
+
+    def test_unknown_ok_domains_override(self, health_monitor: HealthMonitor) -> None:
+        """A user-set unknown_ok_domains replaces the default list."""
+        health_monitor.config.monitoring.unknown_ok_domains = ["sensor"]
+        now = datetime.now(UTC)
+        sensor = EntityState(entity_id="sensor.x", state="unknown", last_updated=now)
+        button = EntityState(entity_id="button.x", state="unknown", last_updated=now)
+
+        assert health_monitor._detect_issue_type(sensor) is None
+        assert health_monitor._detect_issue_type(button) == "unknown"
+
 
 class TestHealthMonitorGracePeriod:
     """Tests for grace period handling."""
@@ -262,11 +301,11 @@ class TestHealthMonitorGracePeriod:
 
     @pytest.mark.asyncio
     async def test_grace_period_reset_on_type_change(self, health_monitor: HealthMonitor) -> None:
-        """Test grace period resets when issue type changes."""
+        """Grace period resets when the issue changes kind (unavailable -> stale)."""
         entity_state = EntityState(
             entity_id="sensor.test",
-            state="unknown",
-            last_updated=datetime.now(UTC),
+            state="on",
+            last_updated=datetime.now(UTC) - timedelta(hours=2),
         )
 
         # Start tracking unavailable
@@ -277,14 +316,59 @@ class TestHealthMonitorGracePeriod:
         health_monitor.on_issue_detected = callback
 
         with patch.object(health_monitor, "_persist_health_event", new_callable=AsyncMock):
-            # Now detect unknown (different type)
-            await health_monitor._handle_detected_issue(entity_state, "unknown")
+            # Now detect stale (different kind of issue)
+            await health_monitor._handle_detected_issue(entity_state, "stale")
 
             # Should NOT report because grace period reset
             callback.assert_not_called()
 
             # Should be tracking new issue type with current time
-            assert health_monitor._issue_tracker["sensor.test"][0] == "unknown"
+            tracked_type, first_detected = health_monitor._issue_tracker["sensor.test"]
+            assert tracked_type == "stale"
+            assert first_detected > past_time
+
+    @pytest.mark.asyncio
+    async def test_unknown_unavailable_flip_keeps_grace_clock(
+        self, health_monitor: HealthMonitor
+    ) -> None:
+        """unavailable <-> unknown is one episode: flapping must not restart grace."""
+        past_time = datetime.now(UTC) - timedelta(minutes=10)
+        health_monitor._issue_tracker["sensor.test"] = ("unavailable", past_time)
+
+        callback = AsyncMock()
+        health_monitor.on_issue_detected = callback
+
+        unknown = EntityState(
+            entity_id="sensor.test", state="unknown", last_updated=datetime.now(UTC)
+        )
+        with patch.object(health_monitor, "_persist_health_event", new_callable=AsyncMock):
+            await health_monitor._handle_detected_issue(unknown, "unknown")
+
+        # Grace (300s) counted from the first unavailable, so this reports now
+        callback.assert_awaited_once()
+        issue = callback.await_args.args[0]
+        assert issue.issue_type == "unknown"
+        assert issue.detected_at == past_time
+        assert health_monitor._issue_tracker["sensor.test"] == ("unknown", past_time)
+
+    @pytest.mark.asyncio
+    async def test_flapping_inside_grace_does_not_reset_clock(
+        self, health_monitor: HealthMonitor
+    ) -> None:
+        """Flips before grace elapses keep the original first-detected time."""
+        start = datetime.now(UTC) - timedelta(seconds=100)
+        health_monitor._issue_tracker["sensor.test"] = ("unknown", start)
+        callback = AsyncMock()
+        health_monitor.on_issue_detected = callback
+
+        with patch.object(health_monitor, "_persist_health_event", new_callable=AsyncMock):
+            for state in ("unavailable", "unknown", "unavailable"):
+                await health_monitor.check_entity_state(
+                    EntityState(entity_id="sensor.test", state=state, last_updated=start)
+                )
+
+        callback.assert_not_called()  # still inside the 300s grace
+        assert health_monitor._issue_tracker["sensor.test"] == ("unavailable", start)
 
 
 class TestHealthMonitorCloud:
@@ -517,7 +601,7 @@ class TestHealthMonitorFiltering:
         assert health_monitor._should_monitor_entity("sensor.date_today") is False
 
     def test_should_monitor_include_pattern(self, health_monitor: HealthMonitor) -> None:
-        """Test include patterns."""
+        """Without discovery, a non-empty include limits monitoring (unchanged behaviour)."""
         health_monitor.config.monitoring.include = ["sensor.*", "binary_sensor.*"]
         health_monitor.config.monitoring.exclude = []
 
@@ -533,6 +617,22 @@ class TestHealthMonitorFiltering:
         assert health_monitor._should_monitor_entity("sensor.temperature") is True
         assert health_monitor._should_monitor_entity("sensor.time") is False
         assert health_monitor._should_monitor_entity("light.bedroom") is False
+
+    def test_include_does_not_narrow_discovery_scoped_tracker(
+        self, health_monitor: HealthMonitor
+    ) -> None:
+        """With discovery on, include already ADDED its matches; it is not an allowlist.
+
+        A discovered entity that matches no include pattern must still be monitored.
+        """
+        health_monitor.state_tracker.entity_discovery = MagicMock()
+        health_monitor.config.monitoring.include = ["input_boolean.*"]
+        health_monitor.config.monitoring.exclude = ["sensor.time*"]
+
+        assert health_monitor._should_monitor_entity("light.bedroom") is True
+        assert health_monitor._should_monitor_entity("input_boolean.guest") is True
+        # exclude still applies everywhere
+        assert health_monitor._should_monitor_entity("sensor.time") is False
 
 
 class TestHealthMonitorPersistence:
@@ -835,6 +935,73 @@ class TestRecoveryNotifiesService:
 
         assert [i.issue_type for i in reported] == ["recovered"]
         assert "sensor.test" not in health_monitor._reported_issues
+
+    @pytest.mark.asyncio
+    async def test_unknown_reported_after_grace_then_recovers(
+        self, health_monitor: HealthMonitor
+    ) -> None:
+        """'unknown' runs the same grace → report → recovery lifecycle as 'unavailable'."""
+        reported: list[HealthIssue] = []
+
+        async def on_issue(issue: HealthIssue) -> None:
+            reported.append(issue)
+
+        health_monitor.on_issue_detected = on_issue
+        unknown = EntityState(
+            entity_id="sensor.test", state="unknown", last_updated=datetime.now(UTC)
+        )
+
+        with patch.object(health_monitor, "_persist_health_event", new_callable=AsyncMock):
+            await health_monitor.check_entity_state(unknown)
+            assert reported == []  # inside grace
+            health_monitor._issue_tracker["sensor.test"] = (
+                "unknown",
+                datetime.now(UTC) - timedelta(seconds=400),
+            )
+            await health_monitor.check_entity_state(unknown)
+            await health_monitor.check_entity_state(unknown)  # deduped
+            await health_monitor.check_entity_state(_healthy())
+
+        assert [i.issue_type for i in reported] == ["unknown", "recovered"]
+        assert reported[1].details["previous_issue"] == "unknown"
+
+    @pytest.mark.asyncio
+    async def test_unknown_then_unavailable_alerts_once_and_dismisses_once(
+        self, health_monitor: HealthMonitor
+    ) -> None:
+        """Reported as unknown, then unavailable: one alert, then one dismissal.
+
+        Drives the monitor's real callback into the service handler so the
+        escalator calls are what a user would actually see.
+        """
+        service = HABossService(
+            Config(home_assistant={"url": "http://localhost:8123", "token": "test_token"})
+        )
+        escalation = AsyncMock()
+        service.escalation_managers["default"] = escalation
+
+        async def on_issue(issue: HealthIssue) -> None:
+            await service._on_health_issue("default", issue)
+
+        health_monitor.on_issue_detected = on_issue
+
+        def state(value: str) -> EntityState:
+            return EntityState(entity_id="sensor.test", state=value, last_updated=datetime.now(UTC))
+
+        with patch.object(health_monitor, "_persist_health_event", new_callable=AsyncMock):
+            await health_monitor.check_entity_state(state("unknown"))
+            health_monitor._issue_tracker["sensor.test"] = (
+                "unknown",
+                datetime.now(UTC) - timedelta(seconds=400),
+            )
+            await health_monitor.check_entity_state(state("unknown"))  # alert
+            for _ in range(3):
+                await health_monitor.check_entity_state(state("unavailable"))
+            await health_monitor.check_entity_state(state("on"))  # recovery
+
+        escalation.notify_issue_detected.assert_awaited_once()
+        assert escalation.notify_issue_detected.await_args.args[0].issue_type == "unknown"
+        escalation.dismiss_issue_detected.assert_awaited_once_with("sensor.test")
 
     @pytest.mark.asyncio
     async def test_recovery_inside_grace_stays_silent(self, health_monitor: HealthMonitor) -> None:

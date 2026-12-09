@@ -147,9 +147,10 @@ Entity monitoring configuration for state tracking and health checks.
 
 | Setting | Type | Default | Range | Description |
 |---------|------|---------|-------|-------------|
-| `include` | list[string] | `[]` | - | Entity patterns to add to the auto-discovered set (see [Auto-Discovery](Auto-Discovery)) |
-| `exclude` | list[string] | See below | - | Entity patterns to exclude |
-| `unavailable_ok` | list[string] | `[]` | - | Entity patterns for which `unavailable` is normal (e.g. a TV that reports unavailable when off) |
+| `include` | list[string] | `[]` | - | Entity patterns to add to the auto-discovered set, matched against all current HA entities on each discovery refresh (new matches are added then; entities that stop matching are dropped on restart). With auto-discovery off, a non-empty `include` instead limits monitoring to matches (see [Auto-Discovery](Auto-Discovery)) |
+| `exclude` | list[string] | See below | - | Entity patterns to exclude (wins over `include`) |
+| `unavailable_ok` | list[string] | `[]` | - | Entity patterns for which `unavailable` is normal (e.g. a TV that reports unavailable when off). Matching entities aren't alerted for `unavailable` or `unknown` |
+| `unknown_ok_domains` | list[string] | `button`, `input_button`, `scene`, `event`, `notify`, `conversation`, `tts`, `stt`, `wake_word`, `ai_task` | - | Domains whose normal state is `unknown` (state is the last-used timestamp, `unknown` until first use). `unknown` isn't alerted for them; `unavailable` still is. Setting it replaces the default list |
 | `grace_period_seconds` | integer | `300` | ≥ 0 | Grace period before entity considered unavailable |
 | `stale_entities` | list | `[]` | glob patterns | Entities to check for staleness. **Empty = stale detection off.** HA only updates `last_updated` on a state change, so list only entities expected to change regularly |
 | `stale_threshold_seconds` | integer | `3600` | ≥ 0 | Seconds without a state change before a `stale_entities` match is stale |
@@ -165,17 +166,16 @@ monitoring:
     - "sun.sun"
 ```
 
-**Example with Targeted Monitoring**:
+**Example: Supplementing Auto-Discovery**:
 ```yaml
 monitoring:
-  # Add these entities on top of auto-discovery
+  # Add specific entities on top of auto-discovery. include only ever WIDENS the
+  # monitored set; to narrow it, use exclude.
   include:
-    - "light.*"
-    - "switch.*"
-    - "sensor.temperature_*"
-    - "binary_sensor.motion_*"
+    - "sensor.freezer_temperature"
+    - "binary_sensor.water_leak_*"
 
-  # Exclude noisy entities
+  # Exclude noisy entities (exclude always wins)
   exclude:
     - "sensor.time*"
     - "sensor.date*"
@@ -701,14 +701,11 @@ home_assistant:
   token: "${HA_TOKEN}"
 
 monitoring:
-  # Also monitor these entities (in addition to auto-discovery)
+  # Also monitor a few entities no automation references (adds to auto-discovery;
+  # keep it specific — a broad glob like "light.*" adds every light)
   include:
-    - "light.*"
-    - "switch.*"
-    - "climate.*"
-    - "binary_sensor.door_*"
-    - "binary_sensor.motion_*"
-    - "sensor.temperature_*"
+    - "binary_sensor.water_leak_*"
+    - "sensor.freezer_temperature"
 
   exclude:
     - "sensor.time*"

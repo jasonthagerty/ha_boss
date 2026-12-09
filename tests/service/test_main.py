@@ -2,7 +2,6 @@
 
 Tests verify multi-instance service architecture with:
 - Per-instance component dicts (ha_clients, state_trackers, health_monitors, etc.)
-- Per-instance statistics (health_checks_performed)
 - Backward-compatible properties that access default instance
 """
 
@@ -64,10 +63,6 @@ class TestHABossServiceInitialization:
         """Test that service has configuration."""
         assert service.config == mock_config
         assert service.config.mode == "testing"
-
-    def test_initial_statistics(self, service: HABossService) -> None:
-        """Test that statistics are initialized as empty dicts."""
-        assert service.health_checks_performed == {}
 
 
 class TestHABossServiceStart:
@@ -181,10 +176,6 @@ class TestHABossServiceStart:
             assert tracker_kwargs.get("integration_discovery") is mock_discovery
             # WebSocket now uses start() instead of connect() for initialization
             mock_ws.start.assert_called_once()
-
-            # Verify statistics initialized for default instance
-            assert "default" in service.health_checks_performed
-            assert service.health_checks_performed["default"] == 0
 
     @staticmethod
     async def _start_with_mocked_components(
@@ -461,6 +452,21 @@ class TestHABossServiceCallbacks:
         mock_escalation.notify_issue_detected.assert_called_once()
 
     @pytest.mark.asyncio
+    async def test_on_health_issue_notifies_on_unknown(self, service: HABossService) -> None:
+        """An entity stuck in 'unknown' alerts through the same path as 'unavailable'."""
+        service.config.notifications.on_issue_detected = True
+        mock_escalation = AsyncMock()
+        service.escalation_managers["default"] = mock_escalation
+
+        issue = HealthIssue(
+            entity_id="sensor.test",
+            issue_type="unknown",
+            detected_at=datetime.now(UTC),
+        )
+        await service._on_health_issue("default", issue)
+        mock_escalation.notify_issue_detected.assert_awaited_once_with(issue)
+
+    @pytest.mark.asyncio
     async def test_on_health_issue_skips_recovery_events(self, service: HABossService) -> None:
         """Recovery events do not send an issue-detected notification."""
         service.config.notifications.on_issue_detected = True
@@ -489,7 +495,7 @@ class TestHABossServiceStatus:
         assert status["start_time"] is None
         assert status["instance_count"] == 0
         assert status["instances"] == {}
-        assert status["statistics"]["health_checks_performed"] == 0
+        assert "statistics" not in status
 
     def test_get_status_when_running(self, service: HABossService) -> None:
         """Test status when service is running with default instance."""
@@ -502,9 +508,6 @@ class TestHABossServiceStatus:
         service.websocket_clients["default"] = mock_ws
         service.ha_clients["default"] = AsyncMock()
 
-        # Set per-instance statistics
-        service.health_checks_performed["default"] = 10
-
         status = service.get_status()
 
         assert status["state"] == ServiceState.RUNNING
@@ -512,7 +515,6 @@ class TestHABossServiceStatus:
         assert status["start_time"] is not None
         assert status["instance_count"] == 1
         assert "default" in status["instances"]
-        assert status["statistics"]["health_checks_performed"] == 10
         assert "healing_enabled" not in status
         assert status["instances"]["default"]["websocket_connected"] is True
 

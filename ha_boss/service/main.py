@@ -82,9 +82,7 @@ class HABossService:
         self._tasks: list[asyncio.Task[None]] = []
         self._shutdown_event = asyncio.Event()
 
-        # Statistics (per instance)
         self.start_time: datetime | None = None
-        self.health_checks_performed: dict[str, int] = {}
 
         # WebSocket broadcast throttling (per instance, per entity)
         # Key: f"{instance_id}:{entity_id}", Value: last broadcast timestamp
@@ -147,9 +145,6 @@ class HABossService:
         """
         logger.info(f"[{instance_id}] Initializing instance...")
         assert self.database is not None  # set in start() before instances are initialized
-
-        # Initialize statistics for this instance
-        self.health_checks_performed[instance_id] = 0
 
         # 1. Create Home Assistant client
         logger.info(f"[{instance_id}] Connecting to Home Assistant at {url}...")
@@ -962,12 +957,12 @@ class HABossService:
             f"(detected at {issue.detected_at})"
         )
 
-        # Skip healing for recovery events
+        # Recovery: nothing to alert on, just clear the earlier alert
         if issue.issue_type == "recovered":
-            logger.info(f"[{instance_id}] Entity {issue.entity_id} recovered automatically")
-            # In monitor-and-notify mode, clear any prior issue-detected alert WITHOUT
-            # emitting a recovery notification (a user who only enabled on_issue_detected
-            # did not opt into recovery alerts; those remain tied to healing).
+            logger.info(f"[{instance_id}] Entity {issue.entity_id} recovered")
+            # Clear any prior issue-detected alert WITHOUT emitting a recovery
+            # notification: there is no recovery-alert setting, and a user who enabled
+            # on_issue_detected only asked to hear about problems.
             escalation_manager = self.escalation_managers.get(instance_id)
             if escalation_manager and self.config.notifications.on_issue_detected:
                 try:
@@ -981,8 +976,8 @@ class HABossService:
 
         escalation_manager = self.escalation_managers.get(instance_id)
 
-        # Monitor-and-notify: alert on detection without reloading anything
-        if escalation_manager and issue.issue_type in ("unavailable", "stale"):
+        # Monitor-and-notify: alert on detection (HA Boss never changes HA itself)
+        if escalation_manager and issue.issue_type in ("unavailable", "unknown", "stale"):
             try:
                 await escalation_manager.notify_issue_detected(issue)
             except Exception as e:
@@ -1118,7 +1113,6 @@ class HABossService:
                 "websocket_connected": (
                     websocket_client.is_connected() if websocket_client else False
                 ),
-                "health_checks_performed": self.health_checks_performed.get(instance_id, 0),
             }
 
         return {
@@ -1128,7 +1122,4 @@ class HABossService:
             "start_time": self.start_time.isoformat() if self.start_time else None,
             "instance_count": len(self.ha_clients),
             "instances": instances_status,
-            "statistics": {
-                "health_checks_performed": sum(self.health_checks_performed.values()),
-            },
         }

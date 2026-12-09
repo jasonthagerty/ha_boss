@@ -471,3 +471,12 @@ def test_typo_next_to_removed_key_still_rejected(tmp_path, section, typo):
 
     with pytest.raises(ConfigurationError):
         load_config(config_file)
+
+
+def test_unknown_ok_domains_are_lowercased() -> None:
+    """Configured domains are normalised to lowercase to match entity IDs."""
+    from ha_boss.core.config import MonitoringConfig
+
+    cfg = MonitoringConfig(unknown_ok_domains=["Button", " Scene "])
+    assert cfg.unknown_ok_domains == ["button", "scene"]
+    assert cfg.is_unknown_expected("button.restart")
