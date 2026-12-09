@@ -154,7 +154,6 @@ Entity monitoring configuration for state tracking and health checks.
 | `stale_entities` | list | `[]` | glob patterns | Entities to check for staleness. **Empty = stale detection off.** HA only updates `last_updated` on a state change, so list only entities expected to change regularly |
 | `stale_threshold_seconds` | integer | `3600` | ≥ 0 | Seconds without a state change before a `stale_entities` match is stale |
 | `snapshot_interval_seconds` | integer | `300` | ≥ 60 | REST API snapshot interval for validation |
-| `health_check_interval_seconds` | integer | `60` | ≥ 10 | Periodic health check interval |
 
 **Default Exclusions**:
 ```yaml
@@ -191,16 +190,12 @@ monitoring:
   stale_entities:
     - "sensor.outdoor_temperature"
   stale_threshold_seconds: 7200  # 2 hours
-
-  # More frequent health checks
-  health_check_interval_seconds: 30
 ```
 
 **Environment Variables**:
 - `MONITORING__GRACE_PERIOD_SECONDS`
 - `MONITORING__STALE_THRESHOLD_SECONDS`
 - `MONITORING__SNAPSHOT_INTERVAL_SECONDS`
-- `MONITORING__HEALTH_CHECK_INTERVAL_SECONDS`
 
 **Pattern Matching**:
 - Uses glob patterns (shell-style wildcards)
@@ -224,33 +219,17 @@ Notification delivery configuration for alerts.
 |---------|------|---------|-------------|
 | `on_issue_detected` | boolean | `true` | Notify when a monitored entity goes unavailable, unknown, or stale |
 | `mobile_push_services` | list[string] | `[]` | `notify` services (e.g. `notify.mobile_app_your_phone`) to also send mobile push alerts to; empty = disabled |
-| `ha_service` | string | `"persistent_notification.create"` | Home Assistant notification service |
 
 **Example**:
 ```yaml
 notifications:
   on_issue_detected: true
-  ha_service: "persistent_notification.create"
-```
-
-**Alternative Notification Services**:
-```yaml
-notifications:
-  # Use mobile app notifications
-  ha_service: "notify.mobile_app_iphone"
-
-  # Use Telegram
-  ha_service: "notify.telegram"
-
-  # Use multiple services (not yet supported - future feature)
-  # ha_services:
-  #   - "persistent_notification.create"
-  #   - "notify.mobile_app_iphone"
+  mobile_push_services:
+    - "notify.mobile_app_your_phone"
 ```
 
 **Environment Variables**:
 - `NOTIFICATIONS__ON_ISSUE_DETECTED`
-- `NOTIFICATIONS__HA_SERVICE`
 
 ---
 
@@ -261,14 +240,12 @@ SQLite database configuration for state history.
 | Setting | Type | Default | Range | Description |
 |---------|------|---------|-------|-------------|
 | `path` | Path | `/data/ha_boss.db` | - | SQLite database path |
-| `echo` | boolean | `false` | - | Enable SQL query logging (debug only) |
 | `retention_days` | integer | `30` | ≥ 1 | History retention in days |
 
 **Example**:
 ```yaml
 database:
   path: "/data/ha_boss.db"
-  echo: false  # Set true for SQL debugging
   retention_days: 30
 ```
 
@@ -286,7 +263,6 @@ volumes:
 
 **Environment Variables**:
 - `DATABASE__PATH`
-- `DATABASE__ECHO`
 - `DATABASE__RETENTION_DAYS`
 
 **Database Tables**:
@@ -426,38 +402,25 @@ WebSocket client configuration for real-time state monitoring.
 
 | Setting | Type | Default | Range | Description |
 |---------|------|---------|-------|-------------|
-| `reconnect_delay_seconds` | integer | `5` | ≥ 1 | Reconnect delay after disconnect |
-| `heartbeat_interval_seconds` | integer | `30` | ≥ 10 | Heartbeat interval to keep connection alive |
-| `timeout_seconds` | integer | `10` | ≥ 5 | Connection timeout |
+| `max_reconnect_delay_seconds` | integer | `300` | ≥ 5 | Cap on the exponential reconnect backoff |
+| `reconnect_notify_after_seconds` | integer | `1800` | ≥ 60 | Send a connection-lost notification after being disconnected this long |
+| `event_staleness_seconds` | integer | `900` | ≥ 0 | Force a reconnect when no message arrived for this long and a liveness ping goes unanswered (0 disables) |
+| `staleness_probe_timeout_seconds` | integer | `15` | ≥ 1 | How long to wait for the liveness ping reply |
 
 **Example**:
 ```yaml
 websocket:
-  reconnect_delay_seconds: 5
-  heartbeat_interval_seconds: 30
-  timeout_seconds: 10
-```
-
-**Unreliable Network** (frequent disconnects):
-```yaml
-websocket:
-  reconnect_delay_seconds: 3  # Faster reconnection
-  heartbeat_interval_seconds: 15  # More frequent heartbeat
-  timeout_seconds: 15  # Longer timeout
-```
-
-**Stable Network** (optimize for performance):
-```yaml
-websocket:
-  reconnect_delay_seconds: 10
-  heartbeat_interval_seconds: 60  # Less frequent heartbeat
-  timeout_seconds: 10
+  max_reconnect_delay_seconds: 300
+  reconnect_notify_after_seconds: 1800
+  event_staleness_seconds: 900
+  staleness_probe_timeout_seconds: 15
 ```
 
 **Environment Variables**:
-- `WEBSOCKET__RECONNECT_DELAY_SECONDS`
-- `WEBSOCKET__HEARTBEAT_INTERVAL_SECONDS`
-- `WEBSOCKET__TIMEOUT_SECONDS`
+- `WEBSOCKET__MAX_RECONNECT_DELAY_SECONDS`
+- `WEBSOCKET__RECONNECT_NOTIFY_AFTER_SECONDS`
+- `WEBSOCKET__EVENT_STALENESS_SECONDS`
+- `WEBSOCKET__STALENESS_PROBE_TIMEOUT_SECONDS`
 
 **WebSocket Connection Flow**:
 
@@ -466,13 +429,11 @@ websocket:
 3. Send `auth` with long-lived token
 4. Receive `auth_ok` confirmation
 5. Subscribe to `state_changed` events
-6. Send ping every `heartbeat_interval_seconds`
-7. If connection lost, wait `reconnect_delay_seconds` and retry
+6. If connection lost, retry with exponential backoff (capped at `max_reconnect_delay_seconds`)
 
 **Troubleshooting**:
 
-- **Frequent reconnects**: Increase `timeout_seconds` and `heartbeat_interval_seconds`
-- **Slow reconnection**: Decrease `reconnect_delay_seconds`
+- **Slow reconnection after a long outage**: Decrease `max_reconnect_delay_seconds`
 - **Missed events**: Check Home Assistant WebSocket logs for rate limiting
 
 ---
@@ -577,20 +538,18 @@ TEST_HA_TOKEN=test_token
 | `MONITORING__GRACE_PERIOD_SECONDS` | `monitoring.grace_period_seconds` | integer | `300` |
 | `MONITORING__STALE_THRESHOLD_SECONDS` | `monitoring.stale_threshold_seconds` | integer | `3600` |
 | `MONITORING__SNAPSHOT_INTERVAL_SECONDS` | `monitoring.snapshot_interval_seconds` | integer | `300` |
-| `MONITORING__HEALTH_CHECK_INTERVAL_SECONDS` | `monitoring.health_check_interval_seconds` | integer | `60` |
 | `NOTIFICATIONS__ON_ISSUE_DETECTED` | `notifications.on_issue_detected` | boolean | `true` |
-| `NOTIFICATIONS__HA_SERVICE` | `notifications.ha_service` | string | `persistent_notification.create` |
 | `LOG_LEVEL` or `LOGGING__LEVEL` | `logging.level` | string | `INFO` |
 | `LOGGING__FORMAT` | `logging.format` | string | `json` |
 | `LOGGING__FILE` | `logging.file` | Path | `/data/ha_boss.log` |
 | `LOGGING__MAX_SIZE_MB` | `logging.max_size_mb` | integer | `10` |
 | `LOGGING__BACKUP_COUNT` | `logging.backup_count` | integer | `5` |
 | `DATABASE__PATH` | `database.path` | Path | `/data/ha_boss.db` |
-| `DATABASE__ECHO` | `database.echo` | boolean | `false` |
 | `DATABASE__RETENTION_DAYS` | `database.retention_days` | integer | `30` |
-| `WEBSOCKET__RECONNECT_DELAY_SECONDS` | `websocket.reconnect_delay_seconds` | integer | `5` |
-| `WEBSOCKET__HEARTBEAT_INTERVAL_SECONDS` | `websocket.heartbeat_interval_seconds` | integer | `30` |
-| `WEBSOCKET__TIMEOUT_SECONDS` | `websocket.timeout_seconds` | integer | `10` |
+| `WEBSOCKET__MAX_RECONNECT_DELAY_SECONDS` | `websocket.max_reconnect_delay_seconds` | integer | `300` |
+| `WEBSOCKET__RECONNECT_NOTIFY_AFTER_SECONDS` | `websocket.reconnect_notify_after_seconds` | integer | `1800` |
+| `WEBSOCKET__EVENT_STALENESS_SECONDS` | `websocket.event_staleness_seconds` | integer | `900` |
+| `WEBSOCKET__STALENESS_PROBE_TIMEOUT_SECONDS` | `websocket.staleness_probe_timeout_seconds` | integer | `15` |
 | `REST__TIMEOUT_SECONDS` | `rest.timeout_seconds` | integer | `10` |
 | `REST__RETRY_ATTEMPTS` | `rest.retry_attempts` | integer | `3` |
 | `REST__RETRY_BASE_DELAY_SECONDS` | `rest.retry_base_delay_seconds` | float | `1.0` |
@@ -716,7 +675,6 @@ home_assistant:
 monitoring:
   grace_period_seconds: 300  # 5 minutes
   stale_threshold_seconds: 3600  # 1 hour
-  health_check_interval_seconds: 60  # 1 minute
 
 notifications:
   on_issue_detected: true
@@ -759,11 +717,11 @@ monitoring:
     - "sun.sun"
 
   grace_period_seconds: 180  # Faster response
-  health_check_interval_seconds: 30
 
 notifications:
   on_issue_detected: true
-  ha_service: "notify.mobile_app"  # Mobile notifications
+  mobile_push_services:
+    - "notify.mobile_app_your_phone"  # Mobile notifications
 
 logging:
   level: "INFO"
@@ -776,8 +734,7 @@ database:
   retention_days: 90  # Longer retention
 
 websocket:
-  reconnect_delay_seconds: 3  # Fast reconnection
-  heartbeat_interval_seconds: 15
+  max_reconnect_delay_seconds: 60  # Retry sooner after a long outage
 
 rest:
   timeout_seconds: 15
@@ -799,7 +756,6 @@ home_assistant:
 
 monitoring:
   grace_period_seconds: 60  # Faster for testing
-  health_check_interval_seconds: 30
 
 notifications:
   on_issue_detected: true
@@ -811,7 +767,6 @@ logging:
 
 database:
   path: "./data/ha_boss.db"  # Local path
-  echo: true  # SQL query logging
   retention_days: 7  # Short retention
 
 mode: "dry_run"  # Safe testing
@@ -1050,8 +1005,7 @@ docker ps | grep homeassistant
 
 **Solutions**:
 1. Use `exclude` patterns to reduce monitored entities
-2. Increase `health_check_interval_seconds`
-3. Check logs for reconnection issues
+2. Check logs for reconnection issues
 
 ### Database Growing Too Large
 

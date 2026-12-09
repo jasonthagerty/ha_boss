@@ -133,16 +133,13 @@ class HABossService:
         """Get the default entity discovery for backward compatibility."""
         return self.entity_discoveries.get(self._get_default_instance_id())
 
-    async def _initialize_instance(
-        self, instance_id: str, url: str, token: str, bridge_enabled: bool
-    ) -> None:
+    async def _initialize_instance(self, instance_id: str, url: str, token: str) -> None:
         """Initialize all components for a single Home Assistant instance.
 
         Args:
             instance_id: Unique identifier for this instance
             url: Home Assistant URL
             token: Long-lived access token
-            bridge_enabled: Whether to try using HA Boss Bridge
 
         Raises:
             HomeAssistantConnectionError: Cannot connect to HA
@@ -159,9 +156,7 @@ class HABossService:
         from ha_boss.core.config import HomeAssistantInstance
         from ha_boss.core.ha_client import HomeAssistantClient
 
-        instance = HomeAssistantInstance(
-            instance_id=instance_id, url=url, token=token, bridge_enabled=bridge_enabled
-        )
+        instance = HomeAssistantInstance(instance_id=instance_id, url=url, token=token)
         self.ha_clients[instance_id] = HomeAssistantClient(instance=instance, config=self.config)
 
         # Test connection
@@ -440,7 +435,6 @@ class HABossService:
                     instance_id=instance_config.instance_id,
                     url=instance_config.url,
                     token=instance_config.token,
-                    bridge_enabled=instance_config.bridge_enabled,
                 )
 
             logger.info(f"✅ All {len(instances)} instance(s) initialized successfully")

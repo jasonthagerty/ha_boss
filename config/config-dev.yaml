@@ -31,13 +31,10 @@ logging:
 
 database:
   path: "data/ha_boss_dev.db"
-  echo: true                # Log SQL queries for debugging
   retention_days: 7         # Short retention for testing
 
 websocket:
-  reconnect_delay_seconds: 2  # Faster reconnection for testing
-  heartbeat_interval_seconds: 15
-  timeout_seconds: 5
+  max_reconnect_delay_seconds: 30  # Faster reconnection for testing
 
 rest:
   timeout_seconds: 5

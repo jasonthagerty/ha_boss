@@ -28,6 +28,7 @@ Images built before this change don't have the symlink: on those, update the mou
 
 - **Dead discovery modules** `ha_boss/discovery/bridge_client.py` and `auto_discovery_service.py`: nothing imported them (the service uses `entity_discovery.py`). No behavior change.
 - **Out-of-scope audit** (`monitoring.out_of_scope_audit`): superseded by Home Assistant's per-integration Health view (unavailable entities, repairs, log errors). HA Boss stays focused on entities automations depend on. A leftover `monitoring.out_of_scope_audit:` block in an existing config is still accepted and ignored, with a deprecation warning. The `out_of_scope_audit_status` table (migration v11) is left in place, unused, on upgraded databases; fresh installs no longer create it.
+- **Unused config settings**: `home_assistant.instances[].bridge_enabled` (its only readers were the dead discovery modules above), `monitoring.health_check_interval_seconds`, `notifications.ha_service`, `database.echo`, `websocket.reconnect_delay_seconds`, `websocket.heartbeat_interval_seconds` and `websocket.timeout_seconds` were accepted but never read, so setting them did nothing. Existing configs (and `.env` overrides such as `WEBSOCKET__HEARTBEAT_INTERVAL_SECONDS`) that still carry them keep loading: each removed key is ignored with one deprecation warning naming it (e.g. `websocket.heartbeat_interval_seconds`), and can be deleted from the config. Misspelled keys are still rejected. The example configs and the `haboss init` template no longer include them.
 
 ### Added
 

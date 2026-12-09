@@ -26,7 +26,6 @@ def integration_config() -> Config:
             "grace_period_seconds": 5,  # Short for testing
             "stale_threshold_seconds": 60,
             "snapshot_interval_seconds": 60,  # Minimum allowed
-            "health_check_interval_seconds": 10,  # Short for testing
         },
         healing={
             "enabled": True,

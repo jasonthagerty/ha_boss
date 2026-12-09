@@ -28,7 +28,6 @@ def test_config_defaults():
     assert config.home_assistant.instances[0].instance_id == "default"
     assert config.mode == "production"
     assert config.monitoring.grace_period_seconds == 300
-    assert config.is_production is True
     assert config.is_dry_run is False
 
 
@@ -348,3 +347,127 @@ def test_load_config_tolerates_removed_out_of_scope_audit(tmp_path, caplog):
     assert config.monitoring.grace_period_seconds == 120
     assert not hasattr(config.monitoring, "out_of_scope_audit")
     assert "out_of_scope_audit is deprecated" in caplog.text
+
+
+REMOVED_KEY_CONFIG = {
+    "home_assistant": {"url": "http://homeassistant.local:8123", "token": "t"},
+    "monitoring": {"health_check_interval_seconds": 60, "out_of_scope_audit": {"enabled": True}},
+    "notifications": {"ha_service": "persistent_notification.create"},
+    "database": {"echo": False},
+    "websocket": {
+        "reconnect_delay_seconds": 5,
+        "heartbeat_interval_seconds": 30,
+        "timeout_seconds": 10,
+        "max_reconnect_delay_seconds": 120,
+    },
+}
+
+REMOVED_KEY_PATHS = [
+    "monitoring.health_check_interval_seconds",
+    "monitoring.out_of_scope_audit",
+    "notifications.ha_service",
+    "database.echo",
+    "websocket.reconnect_delay_seconds",
+    "websocket.heartbeat_interval_seconds",
+    "websocket.timeout_seconds",
+]
+
+
+def _removed_key_warnings(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if "is deprecated and ignored" in r.getMessage()]
+
+
+def test_removed_keys_load_with_one_warning_each(tmp_path, caplog):
+    """Every removed key is dropped with exactly one warning naming its dotted path."""
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(yaml.dump(REMOVED_KEY_CONFIG))
+
+    with caplog.at_level("WARNING", logger="ha_boss.core.config"):
+        config = load_config(config_file)
+        load_config(config_file)  # second load in the same process: no new warnings
+
+    warnings = _removed_key_warnings(caplog)
+    assert len(warnings) == len(REMOVED_KEY_PATHS)
+    for path in REMOVED_KEY_PATHS:
+        assert sum(f"Config key {path} " in w for w in warnings) == 1, path
+    assert all("delete it from your config" in w for w in warnings)
+    assert any(
+        "websocket.timeout_seconds is deprecated and ignored (had no effect)" in w for w in warnings
+    )
+    assert any("superseded by Home Assistant's per-integration Health view" in w for w in warnings)
+    assert config.websocket.max_reconnect_delay_seconds == 120
+    assert not hasattr(config.websocket, "heartbeat_interval_seconds")
+    assert not hasattr(config.notifications, "ha_service")
+    assert not hasattr(config.database, "echo")
+
+
+def test_removed_key_via_env_var_tolerated(tmp_path, monkeypatch, caplog):
+    """A removed key set through an env var (e.g. from an old .env) is dropped with a warning."""
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(yaml.dump({"home_assistant": REMOVED_KEY_CONFIG["home_assistant"]}))
+    monkeypatch.setenv("WEBSOCKET__HEARTBEAT_INTERVAL_SECONDS", "30")
+    monkeypatch.setenv("NOTIFICATIONS__HA_SERVICE", "notify.x")
+
+    with caplog.at_level("WARNING", logger="ha_boss.core.config"):
+        config = load_config(config_file)
+
+    assert not hasattr(config.websocket, "heartbeat_interval_seconds")
+    warnings = _removed_key_warnings(caplog)
+    assert any("websocket.heartbeat_interval_seconds" in w for w in warnings)
+    assert any("notifications.ha_service" in w for w in warnings)
+
+
+def test_removed_instance_key_loads_with_one_warning(tmp_path, caplog):
+    """bridge_enabled inside home_assistant.instances[] is dropped with a single warning."""
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(
+        yaml.dump(
+            {
+                "home_assistant": {
+                    "instances": [
+                        {"instance_id": "home", "url": "http://a:8123", "token": "t1"},
+                        {
+                            "instance_id": "cabin",
+                            "url": "http://b:8123",
+                            "token": "t2",
+                            "bridge_enabled": False,
+                        },
+                        {
+                            "instance_id": "parents",
+                            "url": "http://c:8123",
+                            "token": "t3",
+                            "bridge_enabled": True,
+                        },
+                    ]
+                }
+            }
+        )
+    )
+
+    with caplog.at_level("WARNING", logger="ha_boss.core.config"):
+        config = load_config(config_file)
+
+    assert [i.instance_id for i in config.home_assistant.instances] == ["home", "cabin", "parents"]
+    assert not hasattr(config.home_assistant.instances[1], "bridge_enabled")
+    warnings = _removed_key_warnings(caplog)
+    assert len(warnings) == 1
+    assert "Config key home_assistant.instances[].bridge_enabled " in warnings[0]
+
+
+@pytest.mark.parametrize(
+    "section,typo",
+    [
+        ("websocket", "heartbeat_interval_second"),
+        ("notifications", "ha_servce"),
+        ("database", "ecco"),
+    ],
+)
+def test_typo_next_to_removed_key_still_rejected(tmp_path, section, typo):
+    """Only registered removed keys are tolerated; near-miss typos still fail."""
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(
+        yaml.dump({"home_assistant": REMOVED_KEY_CONFIG["home_assistant"], section: {typo: 1}})
+    )
+
+    with pytest.raises(ConfigurationError):
+        load_config(config_file)

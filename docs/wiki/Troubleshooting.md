@@ -224,18 +224,7 @@ docker-compose logs haboss | grep "Reconnecting"
 
 **Solutions**:
 
-#### 1. Increase WebSocket Timeout
-
-Edit `config/config.yaml`:
-
-```yaml
-websocket:
-  timeout_seconds: 15  # Increase from default 10
-  heartbeat_interval_seconds: 30
-  reconnect_delay_seconds: 5
-```
-
-#### 2. Fix Proxy Configuration
+#### 1. Fix Proxy Configuration
 
 If using reverse proxy (Nginx, Caddy, etc.) in front of Home Assistant:
 
@@ -258,7 +247,7 @@ reverse_proxy /api/websocket homeassistant:8123 {
 }
 ```
 
-#### 3. Check Home Assistant Logs
+#### 2. Check Home Assistant Logs
 
 ```bash
 # Check HA logs for WebSocket issues
@@ -268,7 +257,7 @@ docker logs homeassistant | grep -i websocket
 docker logs homeassistant | grep -i "rate limit"
 ```
 
-#### 4. Verify Authentication
+#### 3. Verify Authentication
 
 WebSocket uses same token as REST API:
 
@@ -304,22 +293,12 @@ curl -H "Authorization: Bearer YOUR_TOKEN" \
 
 #### 1. Optimize Reconnection Settings
 
-For unreliable networks:
+HA Boss reconnects with exponential backoff. To retry sooner after a long outage,
+lower the backoff cap:
 
 ```yaml
 websocket:
-  reconnect_delay_seconds: 3  # Faster reconnection
-  heartbeat_interval_seconds: 15  # More frequent heartbeat
-  timeout_seconds: 15  # Longer timeout
-```
-
-For stable networks:
-
-```yaml
-websocket:
-  reconnect_delay_seconds: 10  # Slower reconnection
-  heartbeat_interval_seconds: 60  # Less frequent heartbeat
-  timeout_seconds: 10  # Standard timeout
+  max_reconnect_delay_seconds: 60  # Default 300
 ```
 
 #### 2. Check Network Quality
@@ -678,37 +657,16 @@ docker-compose logs haboss | grep -E "disconnect|error|timeout"
 
 Fix underlying connection issue (see [WebSocket Connection Problems](#websocket-connection-problems)).
 
-#### 3. Adjust Health Check Interval
+#### 3. Adjust Snapshot Interval
 
 Edit `config/config.yaml`:
 
 ```yaml
 monitoring:
-  health_check_interval_seconds: 120  # Increase from 60 to 120
   snapshot_interval_seconds: 600  # Increase from 300 to 600
 ```
 
-Less frequent checks = lower CPU usage.
-
-#### 4. Database Optimization
-
-```bash
-# Check for slow queries
-# Enable query logging temporarily
-docker-compose exec haboss grep echo /app/config/config.yaml
-
-# Edit config/config.yaml
-database:
-  echo: true  # Enable SQL logging
-
-# Restart and check logs
-docker-compose restart haboss
-docker-compose logs haboss | grep SELECT
-
-# Disable after investigation
-database:
-  echo: false
-```
+Less frequent snapshots = lower CPU usage.
 
 **Prevention**:
 - Monitor resource usage trends
@@ -804,9 +762,6 @@ If operations timing out:
 rest:
   timeout_seconds: 30  # Increase from 10
   retry_attempts: 5
-
-websocket:
-  timeout_seconds: 20  # Increase from 10
 ```
 
 **Prevention**:

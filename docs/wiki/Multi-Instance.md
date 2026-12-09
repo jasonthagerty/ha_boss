@@ -90,7 +90,7 @@ home_assistant:
 
 ### Advanced Configuration
 
-Each instance accepts `instance_id`, `url`, `token`, and an optional `bridge_enabled` flag. Monitoring settings (grace periods, intervals, discovery) are global and apply to every instance.
+Each instance accepts `instance_id`, `url`, and `token`. Monitoring settings (grace periods, intervals, discovery) are global and apply to every instance.
 
 ```yaml
 home_assistant:
@@ -102,7 +102,6 @@ home_assistant:
     - instance_id: vacation
       url: http://vacation-ha:8123
       token: ${HA_TOKEN_VACATION}
-      bridge_enabled: false
 ```
 
 ### Environment Variables

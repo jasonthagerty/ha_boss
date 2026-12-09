@@ -4,7 +4,7 @@ import fnmatch
 import logging
 import os
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -14,16 +14,54 @@ from ha_boss.core.exceptions import ConfigurationError
 
 logger = logging.getLogger(__name__)
 
+# Dotted paths of removed config keys already warned about in this process.
+_warned_removed_keys: set[str] = set()
 
-class HomeAssistantInstance(BaseModel):
+
+class RemovedKeysMixin:
+    """Let existing config files keep loading after a setting is removed.
+
+    A config model maps the keys of its removed settings to a short reason (may be
+    empty) in ``REMOVED_KEYS`` and gives its location in the config file in
+    ``CONFIG_PATH``. A removed key is dropped before validation and logged once per
+    process as deprecated, with its reason. Any other unknown
+    key is still rejected by models that forbid extras, so typos are still caught.
+    """
+
+    CONFIG_PATH: ClassVar[str] = ""
+    REMOVED_KEYS: ClassVar[dict[str, str]] = {}
+
+    @model_validator(mode="before")
+    @classmethod
+    def drop_removed_keys(cls, data: Any) -> Any:
+        """Drop removed keys from the raw input, warning once per key."""
+        if not isinstance(data, dict):
+            return data
+        removed = sorted(key for key in data if key in cls.REMOVED_KEYS)
+        if not removed:
+            return data
+        for key in removed:
+            path = f"{cls.CONFIG_PATH}.{key}" if cls.CONFIG_PATH else key
+            if path not in _warned_removed_keys:
+                _warned_removed_keys.add(path)
+                reason = cls.REMOVED_KEYS[key]
+                logger.warning(
+                    "Config key %s is deprecated and ignored%s. You can delete it from your config.",
+                    path,
+                    f" ({reason})" if reason else "",
+                )
+        return {k: v for k, v in data.items() if k not in cls.REMOVED_KEYS}
+
+
+class HomeAssistantInstance(RemovedKeysMixin, BaseModel):
     """Configuration for a single Home Assistant instance."""
+
+    CONFIG_PATH: ClassVar[str] = "home_assistant.instances[]"
+    REMOVED_KEYS: ClassVar[dict[str, str]] = {"bridge_enabled": "had no effect"}
 
     instance_id: str = Field(..., description="Unique identifier for this HA instance")
     url: str = Field(..., description="Home Assistant instance URL")
     token: str = Field(..., description="Long-lived access token")
-    bridge_enabled: bool = Field(
-        default=True, description="Attempt to use HA Boss Bridge if available"
-    )
 
     @field_validator("url")
     @classmethod
@@ -87,7 +125,6 @@ class HomeAssistantConfig(BaseSettings):
                     instance_id="default",
                     url=self.url,  # type: ignore[arg-type]
                     token=self.token,  # type: ignore[arg-type]
-                    bridge_enabled=True,
                 )
             ]
             # Clear legacy fields after conversion
@@ -240,8 +277,17 @@ class ActionVerificationConfig(BaseSettings):
     )
 
 
-class MonitoringConfig(BaseSettings):
+class MonitoringConfig(RemovedKeysMixin, BaseSettings):
     """Entity monitoring configuration."""
+
+    CONFIG_PATH: ClassVar[str] = "monitoring"
+    REMOVED_KEYS: ClassVar[dict[str, str]] = {
+        "health_check_interval_seconds": "had no effect",
+        "out_of_scope_audit": (
+            "the out-of-scope audit was superseded by Home Assistant's per-integration "
+            "Health view"
+        ),
+    }
 
     include: list[str] = Field(
         default_factory=list,
@@ -301,12 +347,6 @@ class MonitoringConfig(BaseSettings):
         ),
         ge=0,
     )
-    health_check_interval_seconds: int = Field(
-        default=60,
-        description="Periodic health check interval",
-        ge=10,
-    )
-
     # Auto-discovery configuration
     auto_discovery: AutoDiscoveryConfig = Field(
         default_factory=AutoDiscoveryConfig,
@@ -330,24 +370,6 @@ class MonitoringConfig(BaseSettings):
         default_factory=dict,
         description="Per-entity configuration overrides",
     )
-
-    @model_validator(mode="before")
-    @classmethod
-    def drop_removed_out_of_scope_audit(cls, data: Any) -> Any:
-        """Tolerate the removed ``out_of_scope_audit`` key in existing configs.
-
-        The out-of-scope audit feature was removed (superseded by Home Assistant's
-        per-integration Health view). Old config files that still carry the block
-        are accepted; the block is ignored with a deprecation warning.
-        """
-        if isinstance(data, dict) and "out_of_scope_audit" in data:
-            logger.warning(
-                "monitoring.out_of_scope_audit is deprecated and ignored: the out-of-scope "
-                "audit was removed (see Home Assistant's per-integration Health view). "
-                "You can delete this block from your config."
-            )
-            data = {k: v for k, v in data.items() if k != "out_of_scope_audit"}
-        return data
 
     def get_entity_grace_period(self, entity_id: str, is_cloud: bool = False) -> int:
         """Get grace period for entity, checking overrides first.
@@ -399,8 +421,11 @@ class MonitoringConfig(BaseSettings):
         return any(fnmatch.fnmatch(entity_id, pattern) for pattern in self.stale_entities)
 
 
-class NotificationsConfig(BaseSettings):
+class NotificationsConfig(RemovedKeysMixin, BaseSettings):
     """Notification configuration."""
+
+    CONFIG_PATH: ClassVar[str] = "notifications"
+    REMOVED_KEYS: ClassVar[dict[str, str]] = {"ha_service": "had no effect"}
 
     on_issue_detected: bool = Field(
         default=True,
@@ -413,10 +438,6 @@ class NotificationsConfig(BaseSettings):
             "push alerts to; empty = mobile push disabled. May be supplied via a "
             "${ENV_VAR} placeholder so the value can live in .env"
         ),
-    )
-    ha_service: str = Field(
-        default="persistent_notification.create",
-        description="Home Assistant notification service",
     )
 
     @field_validator("mobile_push_services", mode="after")
@@ -458,16 +479,15 @@ class LoggingConfig(BaseSettings):
     )
 
 
-class DatabaseConfig(BaseSettings):
+class DatabaseConfig(RemovedKeysMixin, BaseSettings):
     """Database configuration."""
+
+    CONFIG_PATH: ClassVar[str] = "database"
+    REMOVED_KEYS: ClassVar[dict[str, str]] = {"echo": "had no effect"}
 
     path: Path = Field(
         default=Path("/data/ha_boss.db"),
         description="SQLite database path",
-    )
-    echo: bool = Field(
-        default=False,
-        description="Enable SQL query logging",
     )
     retention_days: int = Field(
         default=30,
@@ -476,24 +496,16 @@ class DatabaseConfig(BaseSettings):
     )
 
 
-class WebSocketConfig(BaseSettings):
+class WebSocketConfig(RemovedKeysMixin, BaseSettings):
     """WebSocket client configuration."""
 
-    reconnect_delay_seconds: int = Field(
-        default=5,
-        description="Reconnect delay",
-        ge=1,
-    )
-    heartbeat_interval_seconds: int = Field(
-        default=30,
-        description="Heartbeat interval",
-        ge=10,
-    )
-    timeout_seconds: int = Field(
-        default=10,
-        description="Connection timeout",
-        ge=5,
-    )
+    CONFIG_PATH: ClassVar[str] = "websocket"
+    REMOVED_KEYS: ClassVar[dict[str, str]] = {
+        "heartbeat_interval_seconds": "had no effect",
+        "reconnect_delay_seconds": "had no effect",
+        "timeout_seconds": "had no effect",
+    }
+
     max_reconnect_delay_seconds: int = Field(
         default=300,
         description="Maximum delay between reconnect attempts (exponential backoff cap)",
@@ -645,11 +657,6 @@ class Config(BaseSettings):
     def is_dry_run(self) -> bool:
         """Check if running in dry-run mode."""
         return self.mode == "dry_run"
-
-    @property
-    def is_production(self) -> bool:
-        """Check if running in production mode."""
-        return self.mode == "production"
 
 
 def load_config(config_path: Path | str | None = None) -> Config:

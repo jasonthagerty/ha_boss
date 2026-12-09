@@ -418,9 +418,6 @@ notifications:
   # Notify when a monitored entity goes unavailable, unknown, or stale
   on_issue_detected: true
 
-  # Home Assistant notification service
-  ha_service: "persistent_notification.create"
-
   # Optional: Email notifications (future feature)
   # email:
   #   enabled: false
@@ -470,9 +467,6 @@ database:
   # SQLite database path
   path: "/data/ha_boss.db"
 
-  # Enable SQL query logging (debug only)
-  echo: false
-
   # History retention (days)
   # Older records are automatically purged
   retention_days: 30
@@ -482,15 +476,8 @@ database:
 
 ```yaml
 websocket:
-  # Reconnect delay (seconds)
-  reconnect_delay_seconds: 5
-
-  # Heartbeat interval (seconds)
-  # Send ping every N seconds to keep connection alive
-  heartbeat_interval_seconds: 30
-
-  # Connection timeout (seconds)
-  timeout_seconds: 10
+  # Cap on the exponential reconnect backoff (seconds)
+  max_reconnect_delay_seconds: 300
 ```
 
 #### REST API Configuration
@@ -604,7 +591,6 @@ logging:
 
 database:
   path: "/data/ha_boss_dev.db"
-  echo: true                # Log SQL queries
   retention_days: 7         # Short retention for testing
 
 mode: "testing"

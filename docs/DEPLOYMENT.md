@@ -123,12 +123,10 @@ home_assistant:
     - instance_id: "home"
       url: "http://home.local:8123"
       token: "eyJ0eXAi...home-token"
-      bridge_enabled: true  # Use HA Boss Bridge if available
 
     - instance_id: "cabin"
       url: "http://cabin.external.example.com:8123"
       token: "eyJ0eXAi...cabin-token"
-      bridge_enabled: true
 ```
 
 All instances are monitored by the same container. For tenant isolation, see [Multi-Tenant Deployment](#multi-tenant-deployment).
