@@ -186,6 +186,110 @@ class TestHABossServiceStart:
             assert "default" in service.health_checks_performed
             assert service.health_checks_performed["default"] == 0
 
+    @staticmethod
+    async def _start_with_mocked_components(
+        service: HABossService, client: AsyncMock, spawned: list[str] | None = None
+    ) -> None:
+        """Start the service with every component mocked except the integration classifier.
+
+        Background tasks are not run; when ``spawned`` is given, the name of each
+        coroutine handed to ``asyncio.create_task`` is appended to it.
+        """
+        with (
+            patch("ha_boss.service.main.Database") as mock_db_class,
+            patch("ha_boss.core.ha_client.HomeAssistantClient", return_value=client),
+            patch("ha_boss.service.main.IntegrationDiscovery") as mock_integration_discovery,
+            patch(
+                "ha_boss.discovery.entity_discovery.EntityDiscoveryService"
+            ) as mock_entity_discovery,
+            patch("ha_boss.service.main.StateTracker", return_value=AsyncMock()),
+            patch("ha_boss.service.main.HealthMonitor", return_value=AsyncMock()),
+            patch("ha_boss.service.main.NotificationEscalator"),
+            patch("ha_boss.service.main.NotificationManager"),
+            patch("ha_boss.service.main.WebSocketClient", return_value=AsyncMock()),
+        ):
+            mock_db = AsyncMock()
+            mock_db.validate_version = AsyncMock(return_value=(True, "current"))
+            mock_db.async_session = MagicMock()  # sync factory; persistence errors are ignored
+            mock_db_class.return_value = mock_db
+            mock_integration_discovery.return_value.discover_all = AsyncMock(return_value={})
+            mock_entity_disc = AsyncMock()
+            mock_entity_disc.discover_and_refresh = AsyncMock(
+                return_value={
+                    "automations_found": 0,
+                    "scenes_found": 0,
+                    "scripts_found": 0,
+                    "entities_discovered": 0,
+                }
+            )
+            mock_entity_disc._monitored_set = set()
+            mock_entity_disc._auto_discovered_entities = set()
+            mock_entity_discovery.return_value = mock_entity_disc
+
+            def discard_task(coro: Any, *args: Any, **kwargs: Any) -> MagicMock:
+                if spawned is not None:
+                    spawned.append(coro.__name__)
+                coro.close()
+                return MagicMock()
+
+            with patch("asyncio.create_task", side_effect=discard_task):
+                await service.start()
+
+    @staticmethod
+    def _client(registry: list[dict[str, Any]] | Exception) -> AsyncMock:
+        client = AsyncMock()
+        client.get_states = AsyncMock(return_value=[])
+        client.get_integration_manifests = AsyncMock(return_value=[])
+        if isinstance(registry, Exception):
+            client.get_entity_registry = AsyncMock(side_effect=registry)
+        else:
+            client.get_entity_registry = AsyncMock(return_value=registry)
+        return client
+
+    @pytest.mark.asyncio
+    async def test_classifier_created_when_cloud_handling_disabled(
+        self, service: HABossService
+    ) -> None:
+        """Integration links don't depend on cloud handling, so the classifier is built."""
+        from ha_boss.discovery.integration_classifier import IntegrationClassifier
+
+        service.config.monitoring.cloud_handling.enabled = False
+        registry = [{"entity_id": "light.kitchen", "platform": "hue", "config_entry_id": "abc"}]
+        spawned: list[str] = []
+
+        await self._start_with_mocked_components(service, self._client(registry), spawned)
+
+        # The periodic refresh isn't gated on cloud handling either.
+        assert "_periodic_classifier_refresh" in spawned
+
+        classifier = service.integration_classifiers["default"]
+        assert isinstance(classifier, IntegrationClassifier)
+        assert classifier.integration_url_for("light.kitchen") == (
+            "/config/integrations/integration/hue?config_entry=abc"
+        )
+        assert classifier.is_cloud("light.kitchen") is False
+
+    @pytest.mark.asyncio
+    async def test_classifier_refresh_failure_does_not_block_startup(
+        self, service: HABossService
+    ) -> None:
+        """A failed first refresh keeps a usable (empty) classifier for the periodic retry."""
+        from ha_boss.discovery.integration_classifier import IntegrationClassifier
+        from ha_boss.service.main import ServiceState
+
+        spawned: list[str] = []
+        await self._start_with_mocked_components(
+            service, self._client(RuntimeError("registry unavailable")), spawned
+        )
+
+        assert service.state == ServiceState.RUNNING
+        # The periodic refresh is still scheduled, so links/cloud handling recover.
+        assert "_periodic_classifier_refresh" in spawned
+        classifier = service.integration_classifiers["default"]
+        assert isinstance(classifier, IntegrationClassifier)
+        assert classifier.integration_url_for("light.kitchen") is None
+        assert classifier.is_cloud("light.kitchen") is False
+
     @pytest.mark.asyncio
     async def test_start_handles_connection_errors(self, service: HABossService) -> None:
         """Test that start() handles connection errors gracefully."""

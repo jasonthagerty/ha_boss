@@ -1,6 +1,7 @@
 """Notification manager for routing alerts to various channels."""
 
 import logging
+import re
 from enum import StrEnum
 
 from ha_boss.core.config import Config
@@ -16,6 +17,12 @@ logger = logging.getLogger(__name__)
 # Prefix for the mobile "Acknowledge" action; the notification_id is appended so
 # the action handler knows which notification to clear.
 _ACK_ACTION_PREFIX = "HABOSS_ACK::"
+
+# Markdown link `[text](url)`; reduced to its text in plain-text mobile pushes.
+_MARKDOWN_LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+# A whole line that carries a markdown link (e.g. the integration link in issue alerts).
+_MARKDOWN_LINK_LINE = re.compile(r"^[^\n]*\[[^\]]+\]\([^)]*\)[^\n]*$", re.MULTILINE)
+_PUSH_TAP_HINT = "Tap to open the integration in Home Assistant."
 
 
 class NotificationChannel(StrEnum):
@@ -295,6 +302,11 @@ class NotificationManager:
             logger.info(f"[DRY RUN] Would send mobile push to {services}: {title}")
             return
 
+        integration_url = (context.extra or {}).get("integration_url")
+        if integration_url:
+            # The push itself opens the link, so swap the link line for a tap hint
+            # instead of leaving "Open integration…" text that can't be tapped.
+            message = _MARKDOWN_LINK_LINE.sub(_PUSH_TAP_HINT, message)
         plain_message = self._strip_markdown(message)
         data = {
             "tag": notification_id,
@@ -302,6 +314,10 @@ class NotificationManager:
                 {"action": f"{_ACK_ACTION_PREFIX}{notification_id}", "title": "Acknowledge"}
             ],
         }
+        # Tapping the push opens the affected integration (iOS: url, Android: clickAction).
+        if integration_url:
+            data["url"] = integration_url
+            data["clickAction"] = integration_url
 
         sent_any = False
         for service in services:
@@ -332,7 +348,8 @@ class NotificationManager:
 
     @staticmethod
     def _strip_markdown(text: str) -> str:
-        """Reduce markdown to plain text for mobile pushes (no literal ** or `)."""
+        """Reduce markdown to plain text for mobile pushes (no literal ** or `, links -> text)."""
+        text = _MARKDOWN_LINK.sub(r"\1", text)
         return text.replace("**", "").replace("`", "")
 
     async def _clear_mobile(self, notification_id: str) -> None:

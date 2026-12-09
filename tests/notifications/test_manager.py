@@ -539,6 +539,50 @@ class TestMobilePush:
             assert data["actions"][0]["action"].startswith("HABOSS_ACK::")
 
     @pytest.mark.asyncio
+    async def test_mobile_push_links_integration(self, mock_ha_client: AsyncMock) -> None:
+        """With an integration URL, tapping the push opens it; the body stays plain text."""
+        url = "/config/integrations/integration/hue?config_entry=abc"
+        manager = NotificationManager(_mobile_config(["notify.mobile_app_jason"]), mock_ha_client)
+        context = NotificationContext(
+            notification_type=NotificationType.ISSUE_DETECTED,
+            severity=NotificationSeverity.WARNING,
+            entity_id="light.kitchen",
+            issue_type="unavailable",
+            extra={"integration_url": url},
+        )
+
+        await manager.notify(context)
+
+        pushes = self._mobile_pushes(mock_ha_client)
+        assert len(pushes) == 1
+        data = pushes[0].args[2]["data"]
+        assert data["url"] == url
+        assert data["clickAction"] == url
+        assert data["tag"]
+        assert data["actions"][0]["title"] == "Acknowledge"
+        body = pushes[0].args[2]["message"]
+        assert "Tap to open the integration in Home Assistant." in body
+        assert "Open integration in Home Assistant" not in body
+        assert "Health" not in body
+        assert "](" not in body and url not in body
+
+    @pytest.mark.asyncio
+    async def test_mobile_push_without_integration_url(self, mock_ha_client: AsyncMock) -> None:
+        manager = NotificationManager(_mobile_config(["notify.mobile_app_jason"]), mock_ha_client)
+        context = NotificationContext(
+            notification_type=NotificationType.ISSUE_DETECTED,
+            severity=NotificationSeverity.WARNING,
+            entity_id="light.kitchen",
+            issue_type="unavailable",
+        )
+
+        await manager.notify(context)
+
+        data = self._mobile_pushes(mock_ha_client)[0].args[2]["data"]
+        assert "url" not in data
+        assert "clickAction" not in data
+
+    @pytest.mark.asyncio
     async def test_mobile_push_deduplicated(self, mock_ha_client: AsyncMock) -> None:
         """Repeated detections of the same issue push only once."""
         manager = NotificationManager(_mobile_config(["notify.mobile_app_jason"]), mock_ha_client)

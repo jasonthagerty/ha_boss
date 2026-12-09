@@ -147,6 +147,34 @@ class TestIssueDetectedTemplate:
         # issue_type defaults to unavailable
         assert "unavailable" in title.lower()
 
+    def test_render_with_integration_url(self) -> None:
+        """A known integration URL renders as a markdown link."""
+        url = "/config/integrations/integration/hue?config_entry=abc"
+        context = NotificationContext(
+            notification_type=NotificationType.ISSUE_DETECTED,
+            severity=NotificationSeverity.WARNING,
+            entity_id="light.kitchen",
+            extra={"integration_url": url},
+        )
+
+        _, message = IssueDetectedTemplate.render(context)
+
+        # Own paragraph (blank line before) so markdown doesn't run it into the status.
+        assert f"\n\n[Open integration in Home Assistant]({url})" in message
+        assert "Health" in message
+
+    def test_render_without_integration_url_omits_link(self) -> None:
+        context = NotificationContext(
+            notification_type=NotificationType.ISSUE_DETECTED,
+            severity=NotificationSeverity.WARNING,
+            entity_id="light.kitchen",
+        )
+
+        _, message = IssueDetectedTemplate.render(context)
+
+        assert "Open integration" not in message
+        assert "](" not in message
+
 
 class TestConnectionErrorTemplate:
     """Tests for ConnectionErrorTemplate."""

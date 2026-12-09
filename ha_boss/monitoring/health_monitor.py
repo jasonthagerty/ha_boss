@@ -311,6 +311,7 @@ class HealthMonitor:
             },
             is_cloud=self._is_cloud(entity_id),
             friendly_name=entity_state.attributes.get("friendly_name"),
+            integration_url=self._integration_url(entity_id),
         )
 
         # Persist to database
@@ -413,6 +414,13 @@ class HealthMonitor:
             return False
         return bool(self.integration_classifier.is_cloud(entity_id))
 
+    def _integration_url(self, entity_id: str) -> str | None:
+        """Relative HA frontend URL of the entity's integration, if known."""
+        if self.integration_classifier is None:
+            return None
+        url: str | None = self.integration_classifier.integration_url_for(entity_id)
+        return url
+
     async def check_entity_now(self, entity_id: str) -> HealthIssue | None:
         """Report an entity's current health, ignoring all reporting state.
 
@@ -449,6 +457,7 @@ class HealthMonitor:
             },
             is_cloud=self._is_cloud(entity_id),
             friendly_name=entity_state.attributes.get("friendly_name"),
+            integration_url=self._integration_url(entity_id),
         )
 
 

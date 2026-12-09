@@ -98,3 +98,97 @@ async def test_is_cloud_before_refresh_is_false() -> None:
     classifier = _make_classifier(manifests=_MANIFESTS, registry=_REGISTRY)
     # No refresh() called yet -> nothing classified
     assert classifier.is_cloud("sensor.jasonthagerty_online_id") is False
+
+
+_URL_REGISTRY = [
+    {"entity_id": "light.kitchen", "platform": "hue", "config_entry_id": "01JABCDEF"},
+    {"entity_id": "sensor.yaml_only", "platform": "template", "config_entry_id": None},
+    {"entity_id": "sensor.odd", "platform": "my integration", "config_entry_id": "a/b&c=d"},
+]
+
+
+@pytest.mark.asyncio
+async def test_integration_url_with_config_entry() -> None:
+    classifier = _make_classifier(manifests=_MANIFESTS, registry=_URL_REGISTRY)
+    await classifier.refresh()
+    assert (
+        classifier.integration_url_for("light.kitchen")
+        == "/config/integrations/integration/hue?config_entry=01JABCDEF"
+    )
+
+
+@pytest.mark.asyncio
+async def test_integration_url_without_config_entry() -> None:
+    """No config entry (e.g. YAML-configured) → link to the integration page alone."""
+    classifier = _make_classifier(manifests=_MANIFESTS, registry=_URL_REGISTRY)
+    await classifier.refresh()
+    assert (
+        classifier.integration_url_for("sensor.yaml_only")
+        == "/config/integrations/integration/template"
+    )
+
+
+@pytest.mark.asyncio
+async def test_integration_url_unknown_entity_is_none() -> None:
+    classifier = _make_classifier(manifests=_MANIFESTS, registry=_REGISTRY)
+    assert classifier.integration_url_for("light.kitchen") is None  # before refresh
+    await classifier.refresh()
+    assert classifier.integration_url_for("sensor.not_in_registry") is None
+    assert classifier.integration_url_for("sensor.no_platform") is None
+
+
+@pytest.mark.asyncio
+async def test_integration_url_encodes_components() -> None:
+    classifier = _make_classifier(manifests=_MANIFESTS, registry=_URL_REGISTRY)
+    await classifier.refresh()
+    assert (
+        classifier.integration_url_for("sensor.odd")
+        == "/config/integrations/integration/my%20integration?config_entry=a%2Fb%26c%3Dd"
+    )
+
+
+@pytest.mark.asyncio
+async def test_integration_url_independent_of_cloud_handling() -> None:
+    """The link works even when cloud handling is disabled."""
+    classifier = _make_classifier(
+        manifests=_MANIFESTS, registry=_URL_REGISTRY, config=_config(enabled=False)
+    )
+    await classifier.refresh()
+    assert classifier.integration_url_for("light.kitchen") is not None
+
+
+@pytest.mark.asyncio
+async def test_manifest_failure_still_builds_integration_links() -> None:
+    """A manifest failure only loses iot_class; links come from the registry."""
+    classifier = _make_classifier(manifests=_MANIFESTS, registry=_URL_REGISTRY)
+    classifier.ha_client.get_integration_manifests.side_effect = RuntimeError("ws down")
+
+    await classifier.refresh()
+
+    assert classifier.iot_class_for("light.kitchen") is None
+    assert (
+        classifier.integration_url_for("light.kitchen")
+        == "/config/integrations/integration/hue?config_entry=01JABCDEF"
+    )
+
+
+@pytest.mark.asyncio
+async def test_manifest_failure_keeps_last_known_iot_classes() -> None:
+    """A later manifest failure doesn't flip known cloud entities back to non-cloud."""
+    classifier = _make_classifier(manifests=_MANIFESTS, registry=_REGISTRY)
+    await classifier.refresh()
+    classifier.ha_client.get_integration_manifests.side_effect = RuntimeError("ws down")
+
+    await classifier.refresh()
+
+    assert classifier.is_cloud("sensor.jasonthagerty_online_id") is True
+
+
+@pytest.mark.asyncio
+async def test_registry_failure_propagates() -> None:
+    classifier = _make_classifier(manifests=_MANIFESTS, registry=_REGISTRY)
+    classifier.ha_client.get_entity_registry.side_effect = RuntimeError("ws down")
+
+    with pytest.raises(RuntimeError):
+        await classifier.refresh()
+    assert classifier.integration_url_for("light.kitchen") is None

@@ -52,6 +52,11 @@ class NotificationEscalator:
             friendly_name=health_issue.friendly_name,
             issue_type=health_issue.issue_type,
             detected_at=health_issue.detected_at,
+            extra=(
+                {"integration_url": health_issue.integration_url}
+                if health_issue.integration_url
+                else None
+            ),
         )
 
         # Cloud (internet-dependent) entities flap on external availability we

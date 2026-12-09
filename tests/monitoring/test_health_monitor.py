@@ -8,6 +8,7 @@ import pytest
 from ha_boss.core.config import Config, HomeAssistantConfig, MonitoringConfig
 from ha_boss.core.database import Database
 from ha_boss.core.exceptions import DatabaseError
+from ha_boss.discovery.integration_classifier import IntegrationClassifier
 from ha_boss.monitoring.health_monitor import (
     HealthIssue,
     HealthMonitor,
@@ -296,8 +297,9 @@ class TestHealthMonitorCloud:
         mock_state_tracker: StateTracker,
         cloud_ids: set[str],
     ) -> HealthMonitor:
-        classifier = MagicMock()
-        classifier.is_cloud = lambda eid: eid in cloud_ids
+        classifier = MagicMock(spec=IntegrationClassifier)
+        classifier.is_cloud.side_effect = lambda eid: eid in cloud_ids
+        classifier.integration_url_for.return_value = None
         return HealthMonitor(
             mock_config,
             mock_database,
@@ -380,6 +382,62 @@ class TestHealthMonitorCloud:
             callback.assert_called_once()
             issue = callback.call_args.args[0]
             assert issue.is_cloud is True
+
+
+class TestHealthMonitorIntegrationUrl:
+    """Tests for stamping the integration link onto health issues."""
+
+    _URL = "/config/integrations/integration/hue?config_entry=abc"
+
+    def _monitor(
+        self, mock_config: Config, mock_database: Database, mock_state_tracker: StateTracker
+    ) -> HealthMonitor:
+        classifier = MagicMock(spec=IntegrationClassifier)
+        classifier.is_cloud.return_value = False
+        classifier.integration_url_for.side_effect = lambda eid: (
+            self._URL if eid == "light.kitchen" else None
+        )
+        return HealthMonitor(
+            mock_config, mock_database, mock_state_tracker, integration_classifier=classifier
+        )
+
+    def test_integration_url_without_classifier_is_none(
+        self, health_monitor: HealthMonitor
+    ) -> None:
+        assert health_monitor._integration_url("light.kitchen") is None
+
+    @pytest.mark.asyncio
+    async def test_reported_issue_carries_integration_url(
+        self, mock_config, mock_database, mock_state_tracker
+    ) -> None:
+        monitor = self._monitor(mock_config, mock_database, mock_state_tracker)
+        callback = AsyncMock()
+        monitor.on_issue_detected = callback
+        entity_state = EntityState(
+            entity_id="light.kitchen", state="unavailable", last_updated=datetime.now(UTC)
+        )
+        monitor._issue_tracker["light.kitchen"] = (
+            "unavailable",
+            datetime.now(UTC) - timedelta(minutes=20),
+        )
+        with patch.object(monitor, "_persist_health_event", new_callable=AsyncMock):
+            await monitor._handle_detected_issue(entity_state, "unavailable")
+        callback.assert_called_once()
+        assert callback.call_args.args[0].integration_url == self._URL
+
+    @pytest.mark.asyncio
+    async def test_check_entity_now_unknown_integration_url_is_none(
+        self, mock_config, mock_database, mock_state_tracker
+    ) -> None:
+        mock_state_tracker.get_state = AsyncMock(
+            return_value=EntityState(
+                entity_id="sensor.other", state="unavailable", last_updated=datetime.now(UTC)
+            )
+        )
+        monitor = self._monitor(mock_config, mock_database, mock_state_tracker)
+        issue = await monitor.check_entity_now("sensor.other")
+        assert issue is not None
+        assert issue.integration_url is None
 
 
 class TestHealthMonitorRecovery:

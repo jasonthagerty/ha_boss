@@ -274,28 +274,27 @@ class HABossService:
 
         # 5b. Classify integrations by iot_class (cloud vs local) so the health
         # monitor can treat internet-dependent integrations (PSN, Plex, Life360)
-        # gently. Best-effort: degrade to "no entity is cloud" if it fails.
-        if self.config.monitoring.cloud_handling.enabled:
-            try:
-                from ha_boss.discovery.integration_classifier import IntegrationClassifier
+        # gently, and link notifications to the entity's integration page. Always
+        # built (the link doesn't depend on cloud handling; is_cloud() checks the
+        # flag itself). Best-effort: if the first refresh fails the classifier is kept
+        # with empty maps (no entity is cloud, no link) and the periodic refresh retries.
+        from ha_boss.discovery.integration_classifier import IntegrationClassifier
 
-                classifier = IntegrationClassifier(
-                    ha_client=self.ha_clients[instance_id],
-                    config=self.config,
-                    database=self.database,
-                    instance_id=instance_id,
-                )
-                await classifier.refresh()
-                self.integration_classifiers[instance_id] = classifier
-                logger.info(f"[{instance_id}] ✓ Integration classifier initialized")
-            except Exception as e:
-                logger.warning(
-                    f"[{instance_id}] Integration classification failed, continuing without "
-                    f"cloud handling: {e}"
-                )
-                self.integration_classifiers[instance_id] = None
-        else:
-            self.integration_classifiers[instance_id] = None
+        classifier = IntegrationClassifier(
+            ha_client=self.ha_clients[instance_id],
+            config=self.config,
+            database=self.database,
+            instance_id=instance_id,
+        )
+        self.integration_classifiers[instance_id] = classifier
+        try:
+            await classifier.refresh()
+            logger.info(f"[{instance_id}] ✓ Integration classifier initialized")
+        except Exception as e:
+            logger.warning(
+                f"[{instance_id}] Integration classification failed; continuing without "
+                f"cloud handling or integration links until the next refresh: {e}"
+            )
 
         # 6. Initialize health monitor
         logger.info(f"[{instance_id}] Initializing health monitor...")

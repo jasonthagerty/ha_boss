@@ -18,6 +18,9 @@ class HealthIssue:
         details: Optional additional context about the issue
         is_cloud: Whether the entity belongs to a cloud (internet-dependent)
             integration; used to route notifications more gently.
+        friendly_name: Optional human-friendly entity name.
+        integration_url: Optional relative HA frontend URL of the entity's
+            integration (config entry highlighted), linked from notifications.
     """
 
     def __init__(
@@ -28,6 +31,7 @@ class HealthIssue:
         details: dict[str, Any] | None = None,
         is_cloud: bool = False,
         friendly_name: str | None = None,
+        integration_url: str | None = None,
     ):
         self.entity_id = entity_id
         self.issue_type = issue_type
@@ -35,6 +39,7 @@ class HealthIssue:
         self.details = details or {}
         self.is_cloud = is_cloud
         self.friendly_name = friendly_name
+        self.integration_url = integration_url
 
     def __repr__(self) -> str:
         return (
