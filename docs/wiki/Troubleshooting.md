@@ -2091,7 +2091,10 @@ docker-compose logs haboss | grep "sensor.temp_bedroom"
 # Look for:
 # - Entity detected as unavailable?
 # - Still within the grace period?
-# - Entity not referenced by any automation/scene/script (so not monitored)?
+# - Entity outside the monitored set? With auto-discovery on (the default), only
+#   entities referenced by an automation/scene/script are monitored; with it off,
+#   all entities are. Either way, monitoring.exclude removes matches, and a
+#   non-empty monitoring.include limits monitoring to matching entities.
 ```
 
 **Problem**: Why high CPU usage?
