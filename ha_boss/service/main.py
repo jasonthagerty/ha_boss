@@ -191,7 +191,7 @@ class HABossService:
         )
         logger.info(f"[{instance_id}] ✓ Notification manager initialized")
 
-        # 2b. Startup self-check: validate our own alerting pipeline against the
+        # 3. Startup self-check: validate our own alerting pipeline against the
         # live instance (mobile push configured? notify services exist? heartbeat
         # target present?). Non-fatal — problems are notified, not raised.
         try:
@@ -206,7 +206,7 @@ class HABossService:
         except Exception as e:
             logger.warning(f"[{instance_id}] Startup self-check failed to run: {e}")
 
-        # 3. Entity discovery from automations/scenes/scripts
+        # 4. Entity discovery from automations/scenes/scripts
         if self.config.monitoring.auto_discovery.enabled:
             from ha_boss.discovery.entity_discovery import EntityDiscoveryService
 
@@ -283,7 +283,7 @@ class HABossService:
 
         logger.info(f"[{instance_id}] ✓ State tracker initialized with {len(states)} entities")
 
-        # 5b. Classify integrations by iot_class (cloud vs local) so the health
+        # 6. Classify integrations by iot_class (cloud vs local) so the health
         # monitor can treat internet-dependent integrations (PSN, Plex, Life360)
         # gently, and link notifications to the entity's integration page. Always
         # built (the link doesn't depend on cloud handling; is_cloud() checks the
@@ -306,7 +306,7 @@ class HABossService:
                 f"cloud handling or integration links until the next refresh: {e}"
             )
 
-        # 6. Initialize health monitor
+        # 7. Initialize health monitor
         logger.info(f"[{instance_id}] Initializing health monitor...")
         self.health_monitors[instance_id] = HealthMonitor(
             config=self.config,
@@ -328,7 +328,7 @@ class HABossService:
         )
         logger.info(f"[{instance_id}] ✓ Escalation manager initialized")
 
-        # 9h. Initialize action verifier (if enabled)
+        # 9. Initialize action verifier (if enabled)
         if self.config.monitoring.action_verification.enabled:
             try:
                 from ha_boss.monitoring.action_verifier import ActionVerifier
@@ -401,14 +401,12 @@ class HABossService:
 
         Initialization order:
         1. Database initialization
-        2. Home Assistant client connection + test
-        3. Notification manager
-        4. Entity discovery (auto-discovery from automations/scenes/scripts)
-        5. State tracker with REST snapshot (filtered by discovery)
-        6. Health monitor
-        7. Escalation manager
-        8. WebSocket connection and subscription
-        9. Background monitoring tasks (including periodic discovery)
+        2. Each Home Assistant instance (see ``_initialize_instance``): client
+           connection + test, notification manager, startup self-check, entity
+           discovery, state tracker, integration classifier, health monitor,
+           escalation manager, action verifier, WebSocket connection
+        3. Background tasks (including periodic discovery)
+        4. Startup deep self-test (if enabled)
 
         Raises:
             DatabaseError: Database initialization failed

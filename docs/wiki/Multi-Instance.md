@@ -228,15 +228,16 @@ HABossService
 Multi-instance support adds `instance_id` column to all tables:
 
 ```sql
--- Example: entities table
-CREATE TABLE entities (
-    id INTEGER PRIMARY KEY,
-    instance_id TEXT NOT NULL,  -- NEW
-    entity_id TEXT NOT NULL,
-    state TEXT,
-    last_changed TIMESTAMP,
-    UNIQUE(instance_id, entity_id)  -- Composite key
+-- Example: health_events table
+CREATE TABLE health_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    instance_id VARCHAR(255) NOT NULL DEFAULT 'default',  -- NEW
+    entity_id VARCHAR(255) NOT NULL,
+    event_type VARCHAR(50) NOT NULL,
+    timestamp DATETIME NOT NULL,
+    details JSON
 );
+CREATE INDEX ix_health_events_instance_id ON health_events (instance_id);
 ```
 
 **Index Strategy:**

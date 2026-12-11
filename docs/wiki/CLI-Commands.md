@@ -315,7 +315,7 @@ Deleting records...
 **Safety:**
 - Requires confirmation before deletion (unless scripted)
 - Use `--dry-run` to preview first
-- Entities table is preserved (only event history is removed)
+- Removes health events only; other tables are not touched
 
 ---
 
