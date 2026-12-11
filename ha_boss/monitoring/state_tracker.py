@@ -6,14 +6,8 @@ from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
-
-from ha_boss.core.database import Database, Entity, StateHistory
-from ha_boss.core.exceptions import DatabaseError
-
 if TYPE_CHECKING:
     from ha_boss.discovery.entity_discovery import EntityDiscoveryService
-    from ha_boss.discovery.integration_manager import IntegrationDiscovery
 
 logger = logging.getLogger(__name__)
 
@@ -50,19 +44,16 @@ class EntityState:
 
 
 class StateTracker:
-    """In-memory cache of entity states with database persistence.
+    """In-memory cache of entity states.
 
-    Maintains a real-time cache of entity states received via WebSocket,
-    persists state changes to database, and provides fast lookups for
-    health monitoring.
+    Maintains a real-time cache of entity states received via WebSocket and
+    provides fast lookups for health monitoring. Nothing is persisted.
     """
 
     def __init__(
         self,
         instance_id: str,
-        database: Database,
         entity_discovery: "EntityDiscoveryService | None" = None,
-        integration_discovery: "IntegrationDiscovery | None" = None,
         on_state_updated: (
             Callable[[EntityState, EntityState | None], Coroutine[Any, Any, None]] | None
         ) = None,
@@ -71,15 +62,11 @@ class StateTracker:
 
         Args:
             instance_id: Home Assistant instance identifier
-            database: Database manager for persistence
             entity_discovery: Optional entity discovery service for filtering
-            integration_discovery: Optional integration discovery for entity→integration mapping
             on_state_updated: Optional callback for state changes (new_state, old_state)
         """
         self.instance_id = instance_id
-        self.database = database
         self.entity_discovery = entity_discovery
-        self.integration_discovery = integration_discovery
         self.on_state_updated = on_state_updated
 
         # In-memory cache: entity_id -> EntityState
@@ -131,9 +118,6 @@ class StateTracker:
                 )
 
                 self._cache[entity_id] = entity_state
-
-                # Persist to database
-                await self._persist_entity(entity_state)
 
             logger.info(
                 f"Initialized state tracker with {len(self._cache)} entities "
@@ -212,18 +196,6 @@ class StateTracker:
                 return False
             self._cache[entity_id] = new_entity_state
 
-            # Persist to database
-            await self._persist_entity(new_entity_state)
-
-            # Record state history if state actually changed
-            if old_state and old_state.state != new_state:
-                await self._record_state_history(
-                    entity_id=entity_id,
-                    old_state=old_state.state,
-                    new_state=new_state,
-                    timestamp=last_updated,
-                )
-
         # Call callback if registered
         if self.on_state_updated:
             try:
@@ -281,86 +253,6 @@ class StateTracker:
         async with self._lock:
             return entity_id in self._cache
 
-    async def _persist_entity(self, entity_state: EntityState) -> None:
-        """Persist entity state to database.
-
-        Args:
-            entity_state: Entity state to persist
-        """
-        try:
-            async with self.database.async_session() as session:
-                # Check if entity exists
-                result = await session.execute(
-                    select(Entity).where(
-                        Entity.instance_id == self.instance_id,
-                        Entity.entity_id == entity_state.entity_id,
-                    )
-                )
-                entity = result.scalar_one_or_none()
-
-                if entity:
-                    # Update existing entity
-                    entity.last_seen = entity_state.last_updated
-                    entity.last_state = entity_state.state
-                    entity.updated_at = datetime.utcnow()
-                else:
-                    # Create new entity
-                    # Extract domain from entity_id (e.g., "sensor" from "sensor.temperature")
-                    domain = entity_state.entity_id.split(".")[0]
-                    friendly_name = entity_state.attributes.get("friendly_name")
-
-                    # Get integration_id from integration discovery
-                    integration_id = None
-                    if self.integration_discovery:
-                        integration_id = self.integration_discovery.get_integration_for_entity(
-                            entity_state.entity_id
-                        )
-
-                    entity = Entity(
-                        instance_id=self.instance_id,
-                        entity_id=entity_state.entity_id,
-                        domain=domain,
-                        friendly_name=friendly_name,
-                        integration_id=integration_id,
-                        last_seen=entity_state.last_updated,
-                        last_state=entity_state.state,
-                        is_monitored=True,
-                    )
-                    session.add(entity)
-
-                await session.commit()
-
-        except Exception as e:
-            logger.error(f"Failed to persist entity {entity_state.entity_id}: {e}", exc_info=True)
-            raise DatabaseError(f"Failed to persist entity: {e}") from e
-
-    async def _record_state_history(
-        self, entity_id: str, old_state: str, new_state: str, timestamp: datetime
-    ) -> None:
-        """Record state change in history table.
-
-        Args:
-            entity_id: Entity identifier
-            old_state: Previous state value
-            new_state: New state value
-            timestamp: When change occurred
-        """
-        try:
-            async with self.database.async_session() as session:
-                history = StateHistory(
-                    instance_id=self.instance_id,
-                    entity_id=entity_id,
-                    old_state=old_state,
-                    new_state=new_state,
-                    timestamp=timestamp,
-                )
-                session.add(history)
-                await session.commit()
-
-        except Exception as e:
-            logger.error(f"Failed to record state history for {entity_id}: {e}", exc_info=True)
-            # Don't raise - history is non-critical
-
     async def _remove_entity(self, entity_id: str) -> None:
         """Remove entity from cache when it's deleted from HA.
 
@@ -407,14 +299,10 @@ class StateTracker:
             # the lock, so a live event cached meanwhile is never overwritten.
             if new_id not in monitored or new_id in self._cache:
                 continue
-            try:
-                # Re-checked under the lock: a live event may have cached it meanwhile
-                if await self.update_state(
-                    {"entity_id": new_id, "new_state": state_data}, only_if_absent=True
-                ):
-                    added += 1
-            except Exception as e:
-                logger.error(f"Failed to add newly monitored entity {new_id}: {e}")
+            if await self.update_state(
+                {"entity_id": new_id, "new_state": state_data}, only_if_absent=True
+            ):
+                added += 1
 
         if evicted or added:
             logger.info(f"Reconciled monitored set: {added} entities added, {len(evicted)} removed")
@@ -423,7 +311,6 @@ class StateTracker:
 
 async def create_state_tracker(
     instance_id: str,
-    database: Database,
     initial_states: list[dict[str, Any]],
     on_state_updated: (
         Callable[[EntityState, EntityState | None], Coroutine[Any, Any, None]] | None
@@ -433,13 +320,12 @@ async def create_state_tracker(
 
     Args:
         instance_id: Home Assistant instance identifier
-        database: Database manager
         initial_states: Initial state snapshot from Home Assistant
         on_state_updated: Optional callback for state changes
 
     Returns:
         Initialized state tracker
     """
-    tracker = StateTracker(instance_id, database, on_state_updated=on_state_updated)
+    tracker = StateTracker(instance_id, on_state_updated=on_state_updated)
     await tracker.initialize(initial_states)
     return tracker

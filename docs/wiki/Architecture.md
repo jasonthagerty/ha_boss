@@ -79,8 +79,7 @@ ha_boss/
 │   │   └── websocket_client.py # WebSocket connection manager
 │   ├── discovery/              # Scoping and classification
 │   │   ├── entity_discovery.py       # Auto-discovery from automations/scenes/scripts
-│   │   ├── integration_classifier.py # Cloud vs local (iot_class)
-│   │   └── integration_manager.py    # Entity→integration mapping
+│   │   └── integration_classifier.py # Entity→integration + cloud vs local (iot_class)
 │   ├── notifications/          # Notification system
 │   │   ├── manager.py         # Notification routing
 │   │   ├── escalation.py      # Notification escalation
@@ -176,8 +175,14 @@ async def call_ha_api_with_retry(
 SQLAlchemy async ORM with structured schema:
 
 **Core Tables:**
-- `entities`: Entity metadata and current state
 - `health_events`: Historical health check results
+- `automations`, `scenes`, `scripts` and their `*_entities` junctions: auto-discovery
+  results (which entities your automations/scenes/scripts reference)
+- `discovery_refreshes`: discovery run history
+
+Entity states are kept in memory only (not persisted). Databases created by older
+versions keep the unused `entities`, `integrations` and `state_history` tables;
+`state_history` rows still age out per `database.retention_days`.
 
 **Design Principles:**
 - Use type hints for all model fields
@@ -187,15 +192,15 @@ SQLAlchemy async ORM with structured schema:
 - Versioned migrations in `core/migrations/`
 
 ```python
-class Entity(Base):
-    __tablename__ = "entities"
+class HealthEvent(Base):
+    __tablename__ = "health_events"
 
-    id = Column(Integer, primary_key=True)
-    entity_id = Column(String, unique=True, nullable=False, index=True)
-    domain = Column(String, nullable=False, index=True)
-    state = Column(String)
-    last_updated = Column(DateTime, nullable=False, index=True)
-    attributes = Column(JSON)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    instance_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    entity_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    event_type: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
+    timestamp: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    details: Mapped[dict[str, Any] | None] = mapped_column(JSON)
 ```
 
 ## Component Architecture
@@ -267,13 +272,10 @@ class Entity(Base):
 **Responsibilities:**
 - Maintain in-memory cache of entity states
 - Scope the cache to auto-discovered entities
-- Persist state changes to database
 - Provide fast state lookups for health checks
 
 **Key Features:**
-- Configurable history retention
-- Efficient state diffing
-- Async database writes
+- In-memory only (nothing is written to the database)
 
 #### 3. Health Monitor (`monitoring/health_monitor.py`)
 
@@ -291,7 +293,8 @@ class Entity(Base):
 **Responsibilities:**
 - Turn health issues that outlive their grace period into notifications
 - Drop mobile push for cloud entities
-- Map entities to integrations via `discovery/integration_manager.py` (`IntegrationDiscovery`)
+- Pass through the link to the entity's integration page (resolved by
+  `discovery/integration_classifier.py`)
 
 **Key Features:**
 - Single notify facade for the monitor
@@ -323,18 +326,17 @@ class Entity(Base):
 
 2. Initialize Database
    ├─ Connect to SQLite (or create new)
-   ├─ Create tables if needed
-   └─ Load entity history
+   └─ Create tables if needed
 
 3. Connect to Home Assistant
    ├─ Validate REST API connection
    ├─ Authenticate with long-lived token
    └─ Verify API accessibility
 
-4. Discover Integrations
-   ├─ Fetch all config entries
-   ├─ Build entity→integration mapping
-   └─ Cache mapping in memory
+4. Classify Integrations
+   ├─ Fetch the entity registry and integration manifests (WebSocket)
+   ├─ Build entity→(integration, config entry, iot_class) map
+   └─ Keep it in memory (refreshed periodically)
 
 5. Establish WebSocket
    ├─ Connect to WebSocket API
@@ -478,7 +480,6 @@ HA Boss uses a hybrid approach for interacting with Home Assistant:
 - Service calls (persistent notifications, mobile push)
 - State snapshots (validation)
 - History queries (catch-up after disconnect)
-- Integration discovery
 
 ### WebSocket API Usage
 
@@ -535,11 +536,14 @@ POST /api/services/persistent_notification/create
   "notification_id": "haboss_alert_123"
 }
 ```
-### Integration Discovery
+### Integration Classification
 
-HA Boss maps each entity to its integration (via the entity/device registries and integration manifests). This drives cloud detection (`iot_class`).
+HA Boss maps each entity to its integration domain and config entry (entity registry,
+`config/entity_registry/list`) and each integration to its `iot_class` (integration
+manifests, `manifest/list`), both over WebSocket. This drives cloud detection and the
+integration link in alerts. The map is held in memory only.
 
-**Implementation:** `ha_boss/discovery/integration_manager.py:IntegrationDiscovery`
+**Implementation:** `ha_boss/discovery/integration_classifier.py:IntegrationClassifier`
 
 ### Error Handling
 
