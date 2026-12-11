@@ -152,7 +152,9 @@ class StateTracker:
                 is never overwritten by an older snapshot)
 
         Returns:
-            True if the state was cached
+            True only if the state was written to the cache; False when it was
+            filtered or skipped (including an only_if_absent add for an entity
+            already cached) and for the removal path (new_state None)
         """
         entity_id = state_data.get("entity_id")
         if not entity_id:

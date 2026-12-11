@@ -561,3 +561,28 @@ async def test_periodic_refresh_not_ready_logs_no_error(
         assert not [r for r in caplog.records if r.levelname == "ERROR" or r.exc_info]
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_entity_dropped_from_scene_leaves_monitored_set(tmp_path, config, ha_client) -> None:
+    """A scene that still exists but no longer includes an entity stops monitoring it."""
+    db = await init_database(tmp_path / "test.db")
+    try:
+        scene = {
+            "entity_id": "scene.movie",
+            "state": "scening",
+            "attributes": {"entity_id": ["light.tv_backlight", "light.lamp"]},
+        }
+        ha_client.get_states = AsyncMock(return_value=[scene])
+        service = EntityDiscoveryService(ha_client, db, config)
+        await service.discover_and_refresh(trigger_type="startup")
+        assert {"light.tv_backlight", "light.lamp"} <= service.get_monitored_entities()
+
+        scene = {**scene, "attributes": {"entity_id": ["light.tv_backlight"]}}
+        ha_client.get_states = AsyncMock(return_value=[scene])
+        await service.discover_and_refresh(trigger_type="event")
+
+        assert "light.lamp" not in service.get_monitored_entities()
+        assert "light.tv_backlight" in service.get_monitored_entities()
+    finally:
+        await db.close()

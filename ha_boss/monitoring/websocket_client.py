@@ -272,7 +272,8 @@ class WebSocketClient:
         Args:
             domain: Reloaded domain (automation/scene/script)
         """
-        assert self.entity_discovery is not None
+        if self.entity_discovery is None:
+            return
         try:
             await self.entity_discovery.discover_and_refresh(
                 trigger_type="event", trigger_source=f"{domain}_reload"

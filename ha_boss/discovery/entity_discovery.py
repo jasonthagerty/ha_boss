@@ -276,7 +276,8 @@ class EntityDiscoveryService:
             try:
                 # While HA is starting, /api/states is partial: automations or include
                 # matches missing from it would be dropped from the monitored set (and
-                # their alerts dismissed). Defer until HA reports RUNNING.
+                # their alerts dismissed). Defer until HA reports RUNNING. A missing
+                # 'state' key (older HA versions) is treated as RUNNING.
                 ha_state = (await self.ha_client.get_config()).get("state")
                 if ha_state is not None and ha_state != "RUNNING":
                     raise HomeAssistantNotReadyError(
@@ -505,9 +506,10 @@ class EntityDiscoveryService:
 
         logger.debug(f"Processing {len(scenes)} scenes")
 
-        # Clear existing scene relationships (scenes carry their entities in their
-        # state attributes, so every scene is fully re-extracted below). An empty
-        # list while rows exist is treated as a glitch and keeps them.
+        # Drop relationships of scenes that are gone; each remaining scene replaces its
+        # own rows in _process_scene (scenes carry their entities in their state
+        # attributes, so there is no per-scene fetch to fail). An empty list while
+        # rows exist is treated as a glitch and keeps them.
         await self._prune_relationships(
             SceneEntity, SceneEntity.scene_id, [s.get("entity_id", "") for s in scenes], "scenes"
         )
@@ -544,6 +546,14 @@ class EntityDiscoveryService:
                 )
             )
             existing = result.scalar_one_or_none()
+
+            # Replace this scene's relationships with the freshly extracted ones
+            await session.execute(
+                delete(SceneEntity).where(
+                    SceneEntity.instance_id == instance_id,
+                    SceneEntity.scene_id == entity_id,
+                )
+            )
 
             if existing:
                 # Update existing record
