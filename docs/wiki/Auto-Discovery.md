@@ -148,11 +148,13 @@ Discovery automatically refreshes in these situations:
 Every time HA Boss starts, discovery runs to build the initial monitored set.
 
 If that first run fails, HA Boss monitors **no** entities rather than all of them. It
-logs a warning, raises a persistent notification in Home Assistant ("HA Boss self-check
-warning": entity discovery failed, monitoring NO entities), and retries after 30s,
-doubling up to 5 minutes (or `refresh_interval_seconds`, if shorter). Retries happen even
-with `refresh_interval_seconds: 0`. Monitoring starts when a retry (or a periodic or
-reload-triggered refresh) succeeds, and the notification is dismissed then. If discovery
+logs a warning and retries after 30s, doubling up to 5 minutes (or
+`refresh_interval_seconds`, if shorter). Retries happen even with
+`refresh_interval_seconds: 0`. If the first retry fails too, it raises a persistent
+notification in Home Assistant ("HA Boss self-check warning": entity discovery failed,
+monitoring NO entities); a host reboot where HA is still starting, and the first retry
+succeeds, stays quiet. Monitoring starts when a retry (or a periodic or reload-triggered
+refresh) succeeds, and the notification is dismissed then. If discovery
 is still failing 15 minutes after startup, the [heartbeat](Configuration) is withheld so
 Home Assistant's dead-man's-switch automation reports HA Boss as down.
 

@@ -256,8 +256,9 @@ class HABossService:
                     f"Monitoring NO entities until it succeeds; retrying in "
                     f"{self._discovery_retry_delays()[0]:.0f}s"
                 )
+                # No notification yet: on a host reboot HA is often still starting and
+                # the first retry succeeds. It is raised if the first retry fails too.
                 self._discovery_failing_since[instance_id] = time.monotonic()
-                await self._notify_discovery_failure(instance_id, e)
         else:
             logger.info(f"[{instance_id}] Entity auto-discovery disabled in configuration")
             self.entity_discoveries[instance_id] = None
@@ -692,6 +693,8 @@ class HABossService:
                     f"[{instance_id}] Entity discovery retry failed: {e}. Still monitoring "
                     f"NO entities; retrying in {delay:.0f}s"
                 )
+                # Deduped by the notification manager: raised once, on the first retry
+                await self._notify_discovery_failure(instance_id, e)
                 continue
 
             logger.info(
