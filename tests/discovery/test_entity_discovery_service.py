@@ -219,3 +219,72 @@ async def test_process_script_uses_registry_unique_id_for_renamed_script(
         assert entity_ids == {"vacuum.roo"}
     finally:
         await db.close()
+
+
+def _state(entity_id: str) -> dict[str, object]:
+    return {"entity_id": entity_id, "state": "on", "attributes": {}}
+
+
+@pytest.mark.asyncio
+async def test_include_adds_unreferenced_entities_and_exclude_wins(tmp_path, ha_client) -> None:
+    """monitored = (auto_discovered ∪ include matches) − exclude matches."""
+    config = Config(
+        home_assistant={"url": "http://localhost:8123", "token": "test_token"},
+        monitoring={
+            "include": ["input_boolean.*", "sensor.manual"],
+            "exclude": ["input_boolean.noisy", "sensor.sync_box_*"],
+        },
+    )
+    db = await init_database(tmp_path / "test.db")
+    try:
+        ha_client.get_states = AsyncMock(
+            return_value=[
+                AUTOMATION_STATE,
+                _state("input_boolean.guest_mode"),
+                _state("input_boolean.noisy"),
+                _state("sensor.manual"),
+                _state("sensor.unreferenced"),
+            ]
+        )
+        ha_client.get_automation_config = AsyncMock(return_value=MODERN_AUTOMATION_CONFIG)
+
+        service = EntityDiscoveryService(ha_client, db, config)
+        await service.discover_and_refresh(trigger_type="startup")
+
+        assert service.get_monitored_entities() == {
+            # auto-discovered from the automation
+            "media_player.family_room_appletv",
+            "light.family_room",
+            # added by include although no automation references them
+            "input_boolean.guest_mode",
+            "sensor.manual",
+        }
+        # exclude beats both include (input_boolean.noisy) and discovery (sync box)
+        assert not service.is_entity_monitored("input_boolean.noisy")
+        assert not service.is_entity_monitored("sensor.sync_box_hdmi4_status")
+        assert not service.is_entity_monitored("sensor.unreferenced")
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_include_picks_up_new_matching_entities_on_refresh(tmp_path, ha_client) -> None:
+    """An entity created after startup that matches include joins on the next refresh."""
+    config = Config(
+        home_assistant={"url": "http://localhost:8123", "token": "test_token"},
+        monitoring={"include": ["input_boolean.*"]},
+    )
+    db = await init_database(tmp_path / "test.db")
+    try:
+        ha_client.get_states = AsyncMock(return_value=[_state("input_boolean.a")])
+        service = EntityDiscoveryService(ha_client, db, config)
+        await service.discover_and_refresh(trigger_type="startup")
+        assert service.get_monitored_entities() == {"input_boolean.a"}
+
+        ha_client.get_states = AsyncMock(
+            return_value=[_state("input_boolean.a"), _state("input_boolean.b")]
+        )
+        await service.discover_and_refresh(trigger_type="periodic")
+        assert service.get_monitored_entities() == {"input_boolean.a", "input_boolean.b"}
+    finally:
+        await db.close()

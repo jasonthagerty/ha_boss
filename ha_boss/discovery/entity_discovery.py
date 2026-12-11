@@ -691,16 +691,23 @@ class EntityDiscoveryService:
 
         self._auto_discovered_entities = auto_discovered
 
-        # Apply config.include patterns (ADD to auto-discovered)
-        # For include patterns, we need to get all entities from HA and match patterns
-        # For MVP, we'll just use auto-discovered + manual patterns from include
         monitored = auto_discovered.copy()
 
-        # Note: config.include patterns would need entity list from StateTracker
-        # For now, we just use auto-discovered entities
-        # In StateTracker integration, it will handle include patterns
+        # Apply config.include patterns (ADD to auto-discovered). Matching needs the
+        # current entity list, fetched on every refresh so newly created entities that
+        # match a pattern are picked up on the next periodic/reload refresh.
+        included: set[str] = set()
+        include_patterns = self.config.monitoring.include
+        if include_patterns:
+            for state in await self.ha_client.get_states():
+                entity_id = state.get("entity_id")
+                if isinstance(entity_id, str) and any(
+                    fnmatch.fnmatch(entity_id, pattern) for pattern in include_patterns
+                ):
+                    included.add(entity_id)
+            monitored |= included
 
-        # Apply config.exclude patterns (REMOVE)
+        # Apply config.exclude patterns (REMOVE; wins over include)
         excluded: set[str] = set()
         for pattern in self.config.monitoring.exclude:
             excluded.update(
@@ -712,6 +719,7 @@ class EntityDiscoveryService:
         self._monitored_set = monitored
         logger.debug(
             f"Built monitored set: {len(auto_discovered)} auto-discovered, "
+            f"{len(included - auto_discovered)} added by include, "
             f"{len(excluded)} excluded, {len(monitored)} final"
         )
 

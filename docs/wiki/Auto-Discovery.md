@@ -31,8 +31,11 @@ monitored_entities = (auto_discovered ∪ config.include) - config.exclude
 
 **Translation**:
 - Start with entities found in automations/scenes/scripts
-- **Add** entities matching `monitoring.include` patterns
-- **Remove** entities matching `monitoring.exclude` patterns
+- **Add** entities matching `monitoring.include` patterns (matched against every entity
+  currently in Home Assistant, on each refresh, so a new matching entity joins at the next
+  periodic or reload-triggered refresh; entities that stop matching, or are no longer
+  referenced, are dropped from monitoring on the next restart)
+- **Remove** entities matching `monitoring.exclude` patterns (exclude always wins)
 
 **Example**:
 ```yaml
@@ -110,7 +113,7 @@ monitoring:
 #### `auto_discovery.enabled`
 - **Type**: Boolean
 - **Default**: `true`
-- **Description**: Enable/disable auto-discovery. When disabled, only manual include/exclude patterns are used.
+- **Description**: Enable/disable auto-discovery. When disabled, every entity is monitored except `exclude` matches, and a non-empty `include` limits monitoring to matching entities (there is no discovered set to add to).
 
 #### `auto_discovery.skip_disabled_automations`
 - **Type**: Boolean
@@ -196,7 +199,7 @@ monitoring:
 ```
 
 ### 4. Disable Auto-Discovery
-Use manual patterns only:
+Use manual patterns only (here `include` limits monitoring to its matches):
 
 ```yaml
 monitoring:

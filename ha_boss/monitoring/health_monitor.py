@@ -15,6 +15,10 @@ from ha_boss.monitoring.state_tracker import EntityState, StateTracker
 
 logger = logging.getLogger(__name__)
 
+# Issue types that mean "the entity has no usable state"; switching between them
+# continues the same unhealthy episode rather than starting a new one.
+_NOT_AVAILABLE = frozenset({"unavailable", "unknown"})
+
 
 class HealthMonitor:
     """Monitors entity health and detects issues.
@@ -191,8 +195,16 @@ class HealthMonitor:
                 return None
             return "unavailable"
 
-        # Check for unknown state
+        # Check for unknown state. An entity whose 'unavailable' is expected (e.g. a
+        # powered-off TV) may report 'unknown' for the same reason, so the same
+        # unavailable_ok suppression applies. Stateless domains (button, scene, ...)
+        # stay 'unknown' until first used, so it is normal for them.
         if state == "unknown":
+            monitoring = self.config.monitoring
+            if monitoring.is_unavailable_expected(
+                entity_state.entity_id
+            ) or monitoring.is_unknown_expected(entity_state.entity_id):
+                return None
             return "unknown"
 
         # Stale check is opt-in (monitoring.stale_entities): HA only bumps
@@ -231,10 +243,15 @@ class HealthMonitor:
         if entity_id in self._issue_tracker:
             tracked_type, first_detected = self._issue_tracker[entity_id]
 
-            # If issue type changed, reset tracking
             if tracked_type != issue_type:
-                self._issue_tracker[entity_id] = (issue_type, now)
-                return
+                if {tracked_type, issue_type} <= _NOT_AVAILABLE:
+                    # Flipping between unknown and unavailable is one unhealthy
+                    # episode: keep the grace clock running so flapping still alerts.
+                    self._issue_tracker[entity_id] = (issue_type, first_detected)
+                else:
+                    # A different kind of issue (e.g. stale) starts a fresh grace period
+                    self._issue_tracker[entity_id] = (issue_type, now)
+                    return
 
             # Check if grace period has elapsed (cloud entities get a longer grace)
             time_in_issue = now - first_detected
@@ -386,6 +403,11 @@ class HealthMonitor:
     def _should_monitor_entity(self, entity_id: str) -> bool:
         """Check if entity should be monitored based on include/exclude patterns.
 
+        ``exclude`` always wins. When auto-discovery scopes the state tracker,
+        ``include`` has already ADDED its matches to the discovered set, so it is not
+        re-applied here as an allowlist. Without discovery, a non-empty ``include``
+        limits monitoring to matching entities.
+
         Args:
             entity_id: Entity identifier
 
@@ -396,6 +418,10 @@ class HealthMonitor:
         for pattern in self.config.monitoring.exclude:
             if fnmatch.fnmatch(entity_id, pattern):
                 return False
+
+        # Discovery-scoped tracker: include was merged into the monitored set already
+        if self.state_tracker.entity_discovery is not None:
+            return True
 
         # If include list is empty, monitor all (except excluded)
         if not self.config.monitoring.include:

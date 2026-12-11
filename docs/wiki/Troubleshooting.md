@@ -537,17 +537,15 @@ Edit `config/config.yaml`:
 
 ```yaml
 monitoring:
-  # Exclude non-critical entities
+  # Exclude non-critical entities (exclude always wins over auto-discovery and include)
   exclude:
     - "sensor.*"  # Exclude all sensors
     - "device_tracker.*"
     - "person.*"
-
-  # Then include only critical ones
-  include:
-    - "sensor.temperature_*"
-    - "sensor.critical_*"
 ```
+
+With auto-discovery on (the default), `include` *adds* entities, so it never reduces the
+monitored set; remove any broad `include` patterns you no longer need.
 
 Check reduction:
 ```bash
@@ -602,7 +600,7 @@ cat /etc/systemd/system/docker.service.d/override.conf
 ```
 
 **Prevention**:
-- Start with targeted monitoring (`include` specific patterns)
+- Keep `include` to the few extra entities you need (it adds to auto-discovery)
 - Set reasonable `retention_days` (14-30 days)
 - Run database cleanup weekly
 - Monitor memory trends
@@ -643,7 +641,7 @@ docker-compose exec haboss grep interval /app/config/config.yaml
 
 #### 1. Reduce Monitored Entities
 
-Same as memory optimization above - use `include`/`exclude` patterns.
+Same as memory optimization above - use `exclude` patterns.
 
 #### 2. Check for Reconnection Loop
 
@@ -1477,12 +1475,11 @@ Fewer entities = fewer records:
 
 ```yaml
 monitoring:
-  include:
-    - "light.*"  # Only monitor specific domains
-    - "switch.*"
   exclude:
     - "sensor.*"  # Exclude noisy domains
 ```
+
+(With auto-discovery on, `include` adds entities, so it can't be used to narrow monitoring.)
 
 #### 4. Aggressive Cleanup
 
@@ -2046,10 +2043,15 @@ docker-compose logs haboss | grep "sensor.temp_bedroom"
 # Look for:
 # - Entity detected as unavailable?
 # - Still within the grace period?
-# - Entity outside the monitored set? With auto-discovery on (the default), only
-#   entities referenced by an automation/scene/script are monitored; with it off,
-#   all entities are. Either way, monitoring.exclude removes matches, and a
-#   non-empty monitoring.include limits monitoring to matching entities.
+# - Entity outside the monitored set? With auto-discovery on (the default), the
+#   entities referenced by an automation/scene/script are monitored, plus any
+#   matching monitoring.include (new matches are picked up on the next discovery
+#   refresh; ones that stop matching are dropped on restart). With it off, all
+#   entities are monitored and a non-empty monitoring.include limits that to
+#   matching entities. Either way, monitoring.exclude removes matches.
+# - Entity matches monitoring.unavailable_ok? Then unavailable/unknown aren't alerted.
+# - Entity's domain in monitoring.unknown_ok_domains (button, scene, ...)? Then
+#   unknown isn't alerted (unavailable still is).
 ```
 
 **Problem**: Why high CPU usage?

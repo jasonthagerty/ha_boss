@@ -291,7 +291,12 @@ class MonitoringConfig(RemovedKeysMixin, BaseSettings):
 
     include: list[str] = Field(
         default_factory=list,
-        description="Entity patterns to ADD to auto-discovered entities",
+        description=(
+            "Entity patterns to ADD to auto-discovered entities (matched against all "
+            "current HA entities on every discovery refresh). With auto-discovery off, "
+            "where every entity is monitored, a non-empty include instead limits "
+            "monitoring to matching entities. exclude always wins."
+        ),
     )
     exclude: list[str] = Field(
         default_factory=lambda: [
@@ -300,18 +305,45 @@ class MonitoringConfig(RemovedKeysMixin, BaseSettings):
             "sensor.uptime*",
             "sun.sun",
         ],
-        description="Entity patterns to exclude from monitoring",
+        description="Entity patterns to exclude from monitoring (wins over include)",
     )
     unavailable_ok: list[str] = Field(
         default_factory=list,
         description=(
             "Entity patterns for which the 'unavailable' state is expected/normal "
             "(e.g. a TV or media player that reports unavailable when powered off). "
-            "Matching entities are not flagged as unavailable/stale by the health "
-            "monitor, and a turn_off that leaves them unavailable is treated as "
+            "Matching entities are not flagged as unavailable, unknown, or stale by the "
+            "health monitor, and a turn_off that leaves them unavailable is treated as "
             "success by the action verifier."
         ),
     )
+    unknown_ok_domains: list[str] = Field(
+        default_factory=lambda: [
+            "button",
+            "input_button",
+            "scene",
+            "event",
+            "notify",
+            "conversation",
+            "tts",
+            "stt",
+            "wake_word",
+            "ai_task",
+        ],
+        description=(
+            "Entity domains whose normal state is 'unknown'. Their state is the "
+            "timestamp of the last press/activation/use, so it stays 'unknown' until "
+            "first used. An 'unknown' entity in these domains is not an issue; "
+            "'unavailable' still is."
+        ),
+    )
+
+    @field_validator("unknown_ok_domains", mode="after")
+    @classmethod
+    def _lowercase_unknown_ok_domains(cls, domains: list[str]) -> list[str]:
+        """Entity IDs are lowercase, so normalise configured domains to match."""
+        return [d.strip().lower() for d in domains]
+
     grace_period_seconds: int = Field(
         default=300,
         description="Default grace period before entity considered unavailable",
@@ -399,7 +431,7 @@ class MonitoringConfig(RemovedKeysMixin, BaseSettings):
         """Check if 'unavailable' is an expected/normal state for an entity.
 
         Used to suppress false-positive alerts for devices that report
-        ``unavailable`` when they are simply powered off (e.g. TVs).
+        ``unavailable`` (or ``unknown``) when they are simply powered off (e.g. TVs).
 
         Args:
             entity_id: Entity to check against the ``unavailable_ok`` patterns.
@@ -408,6 +440,17 @@ class MonitoringConfig(RemovedKeysMixin, BaseSettings):
             True if the entity matches any ``unavailable_ok`` pattern.
         """
         return any(fnmatch.fnmatch(entity_id, pattern) for pattern in self.unavailable_ok)
+
+    def is_unknown_expected(self, entity_id: str) -> bool:
+        """Check if 'unknown' is a normal state for an entity's domain.
+
+        Args:
+            entity_id: Entity whose domain is checked against ``unknown_ok_domains``.
+
+        Returns:
+            True if the entity's domain is in ``unknown_ok_domains``.
+        """
+        return entity_id.partition(".")[0] in self.unknown_ok_domains
 
     def is_stale_check_enabled(self, entity_id: str) -> bool:
         """Check if an entity is opted in to stale detection.

@@ -37,12 +37,16 @@ monitoring:
     refresh_on_script_reload: true
 
   # Entity patterns to ADD to auto-discovered entities (glob patterns)
-  # Use this to manually include entities not found in automations
+  # Use this to manually include entities not found in automations. Matched against
+  # all current HA entities on each discovery refresh, which picks up NEW matches;
+  # entities that stop matching are dropped from monitoring on the next restart.
+  # With auto_discovery.enabled: false (all entities monitored), a non-empty include
+  # instead LIMITS monitoring to matching entities.
   # Example: ["input_boolean.*", "sensor.manual_monitor"]
   include: []
 
   # Entity patterns to EXCLUDE from final monitored set (glob patterns)
-  # Applied after auto-discovery and include patterns
+  # Applied after auto-discovery and include patterns (exclude always wins)
   # Use this to remove noisy entities from monitoring
   exclude:
     - "sensor.time*"
@@ -52,13 +56,20 @@ monitoring:
 
   # Entities for which the 'unavailable' state is EXPECTED/normal (glob patterns).
   # Some devices report 'unavailable' simply because they are powered off (e.g. a
-  # TV or media player). Matching entities are NOT flagged as unavailable/stale by
-  # the health monitor, and a turn_off that leaves them unavailable is treated as
-  # success by the action verifier. Leave empty unless a device legitimately drops
-  # to 'unavailable' when off.
+  # TV or media player). Matching entities are NOT flagged as unavailable, unknown,
+  # or stale by the health monitor, and a turn_off that leaves them unavailable is
+  # treated as success by the action verifier. Leave empty unless a device
+  # legitimately drops to 'unavailable' when off.
   unavailable_ok: []
   # Example:
   #   - "media_player.lg_webos_tv_oled65c8pua"
+
+  # Domains whose NORMAL state is 'unknown': their state is the timestamp of the
+  # last press/activation/use, so it stays 'unknown' until first used. 'unknown'
+  # is not alerted for these ('unavailable' still is). Setting this replaces the
+  # default list, shown here:
+  # unknown_ok_domains: ["button", "input_button", "scene", "event", "notify",
+  #                      "conversation", "tts", "stt", "wake_word", "ai_task"]
 
   # Grace period before considering entity truly unavailable (seconds)
   grace_period_seconds: 300  # 5 minutes

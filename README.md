@@ -23,7 +23,10 @@ container, has no web UI, and makes no changes to your Home Assistant.
   `cloud_polling`/`cloud_push`, e.g. PlayStation Network, Plex, Life360) get a
   longer grace and no mobile push, so external blips don't page you.
 - **🔌 Expected-unavailable** — entities that report `unavailable` when simply off
-  (e.g. a TV) can be marked so they aren't flagged (`monitoring.unavailable_ok`).
+  (e.g. a TV) can be marked so they aren't flagged as `unavailable` or `unknown`
+  (`monitoring.unavailable_ok`). Stateless domains that sit at `unknown` until first
+  used (`button`, `scene`, `event`, …) aren't flagged for it
+  (`monitoring.unknown_ok_domains`).
 - **✅ Action verification** — optionally warns if a commanded entity (turn on/off,
   cover, lock…) doesn't reach the intended state within a grace window.
 - **🐳 Docker-first** — single container, SQLite, process-based healthcheck.
@@ -74,7 +77,8 @@ home_assistant:
 
 monitoring:
   grace_period_seconds: 300
-  unavailable_ok: []          # entities where 'unavailable' is normal (e.g. a TV)
+  include: []                 # extra entities to monitor on top of auto-discovery
+  unavailable_ok: []          # entities where 'unavailable'/'unknown' is normal (e.g. a TV)
   cloud_handling:
     enabled: true             # gentler handling for cloud integrations
   action_verification:
