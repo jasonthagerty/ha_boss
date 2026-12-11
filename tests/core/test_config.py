@@ -1,11 +1,15 @@
 """Tests for configuration management."""
 
 import os
+import typing
 from pathlib import Path
+from typing import Any, Literal
 from unittest.mock import patch
 
 import pytest
 import yaml
+from pydantic import BaseModel
+from pydantic.fields import FieldInfo
 
 from ha_boss.core.config import (
     Config,
@@ -731,3 +735,71 @@ def test_config_yaml_wins_over_nested_env_var(tmp_path, clean_env):
     )
 
     assert load_config(config_file).logging.level == "INFO"
+
+
+def _section_leaves(model: type[BaseModel], prefix: str = "") -> list[tuple[str, FieldInfo]]:
+    """(dotted path, field) for every leaf setting under ``model``, recursing into sections."""
+    leaves: list[tuple[str, FieldInfo]] = []
+    for name, field in model.model_fields.items():
+        ann = field.annotation
+        if isinstance(ann, type) and issubclass(ann, BaseModel):
+            leaves += _section_leaves(ann, f"{prefix}{name}.")
+        elif prefix:  # top-level scalars (mode) are read from env on purpose
+            leaves.append((prefix + name, field))
+    return leaves
+
+
+def _valid_non_default(field: FieldInfo) -> str:
+    """An env value of the field's type that differs from its default, so a leak shows."""
+    default = field.get_default(call_default_factory=True)
+    if typing.get_origin(field.annotation) is Literal:
+        return next(str(c) for c in typing.get_args(field.annotation) if c != default)
+    if isinstance(default, bool):
+        return str(not default).lower()
+    if isinstance(default, int | float):
+        return str(default + 7)
+    if isinstance(default, Path):
+        return "/leaked/path"
+    if isinstance(default, list):
+        return '["leaked"]'
+    if isinstance(default, dict):
+        return '{"leaked": {}}'
+    if default is None:
+        return "7"
+    return "leaked"
+
+
+def _get_dotted(obj: Any, path: str) -> Any:
+    for part in path.split("."):
+        obj = getattr(obj, part)
+    return obj
+
+
+SECTION_LEAVES = _section_leaves(Config)
+
+
+def test_section_leaf_sweep_covers_every_section():
+    """Guard against the sweep below going vacuous."""
+    sections = {
+        name
+        for name, f in Config.model_fields.items()
+        if isinstance(f.annotation, type) and issubclass(f.annotation, BaseModel)
+    }
+    assert {"home_assistant", "monitoring", "database", "logging", "rest"} <= sections
+    assert {path.split(".")[0] for path, _ in SECTION_LEAVES} == sections
+    assert "database.path" in dict(SECTION_LEAVES)
+    assert "monitoring.auto_discovery.enabled" in dict(SECTION_LEAVES)
+
+
+@pytest.mark.parametrize("path,field", SECTION_LEAVES, ids=[path for path, _ in SECTION_LEAVES])
+def test_no_section_field_reads_its_bare_env_var(tmp_path, clean_env, path, field):
+    """No section setting reads a bare env var named after it (e.g. a BaseSettings section).
+
+    Covers every field of every section, so a section added later as BaseSettings fails here.
+    """
+    config_file = _write_config(tmp_path, {"home_assistant": {"url": "http://h", "token": "t"}})
+    expected = _get_dotted(load_config(config_file), path)
+
+    clean_env.setenv(path.rsplit(".", 1)[-1].upper(), _valid_non_default(field))
+
+    assert _get_dotted(load_config(config_file), path) == expected
