@@ -150,16 +150,17 @@ Every time HA Boss starts, discovery runs to build the initial monitored set.
 If that first run fails, HA Boss monitors **no** entities rather than all of them. It
 logs a warning and retries after 30s, doubling up to 5 minutes (or
 `refresh_interval_seconds`, if shorter). Retries happen even with
-`refresh_interval_seconds: 0`. If the first retry fails too, it raises a persistent
-notification in Home Assistant ("HA Boss self-check warning": entity discovery failed,
-monitoring NO entities); a host reboot where HA is still starting, and the first retry
-succeeds, stays quiet. Monitoring starts when a retry (or a periodic or reload-triggered
+`refresh_interval_seconds: 0`. If discovery is still failing after 3 minutes, it raises a
+persistent notification in Home Assistant ("HA Boss self-check warning": entity discovery
+failed, monitoring NO entities); a host reboot where HA takes a minute or two to start
+stays quiet. A notification left over from a previous run is dismissed when startup
+discovery succeeds. Monitoring starts when a retry (or a periodic or reload-triggered
 refresh) succeeds, and the notification is dismissed then. If discovery
 is still failing 15 minutes after startup, the [heartbeat](Configuration) is withheld so
 Home Assistant's dead-man's-switch automation reports HA Boss as down.
 
-A refresh is deferred (it fails and changes nothing) while Home Assistant reports it is
-not yet `RUNNING`: during a restart its entity list is incomplete, and entities missing
+A refresh is deferred (logged as a warning; it changes nothing and isn't recorded as a
+failed refresh) while Home Assistant reports it is not yet `RUNNING`: during a restart its entity list is incomplete, and entities missing
 from it would otherwise be dropped from monitoring.
 
 ### 2. Periodic (Hourly)
@@ -183,7 +184,9 @@ Every successful refresh is applied to monitoring right away:
   it could not clear the alert later.
 - **A failed config fetch keeps what was known.** If one automation's or script's config
   can't be fetched during a refresh (e.g. a timeout), its previously discovered entities
-  stay monitored instead of being dropped; the next successful fetch updates them.
+  stay monitored instead of being dropped; the next successful fetch updates them. This
+  also applies when the fetch fails every time (e.g. an automation the config API can't
+  serve): its last-known entities stay monitored until it is deleted or disabled.
 
 ## Use Cases
 

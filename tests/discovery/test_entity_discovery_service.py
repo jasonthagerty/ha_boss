@@ -12,7 +12,8 @@ import pytest
 from sqlalchemy import select
 
 from ha_boss.core.config import Config
-from ha_boss.core.database import AutomationEntity, ScriptEntity, init_database
+from ha_boss.core.database import AutomationEntity, DiscoveryRefresh, ScriptEntity, init_database
+from ha_boss.core.exceptions import HomeAssistantNotReadyError
 from ha_boss.discovery.entity_discovery import EntityDiscoveryService
 
 
@@ -398,11 +399,15 @@ async def test_refresh_deferred_while_ha_is_starting(tmp_path, ha_client) -> Non
 
         ha_client.get_config = AsyncMock(return_value={"state": "STARTING"})
         ha_client.get_states = AsyncMock(return_value=[])  # not loaded yet
-        with pytest.raises(RuntimeError, match="not running"):
+        with pytest.raises(HomeAssistantNotReadyError, match="not running"):
             await service.discover_and_refresh(trigger_type="periodic")
 
         assert service.get_monitored_entities() == {"input_boolean.a"}
         on_refreshed.assert_awaited_once()  # only for the successful refresh
+        # Deferred, not recorded as a failed refresh
+        async with db.async_session() as session:
+            result = await session.execute(select(DiscoveryRefresh.success))
+            assert [row[0] for row in result.all()] == [True]
     finally:
         await db.close()
 

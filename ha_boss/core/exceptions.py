@@ -37,6 +37,12 @@ class HomeAssistantAPIError(HomeAssistantError):
     pass
 
 
+class HomeAssistantNotReadyError(HomeAssistantError):
+    """Home Assistant is reachable but not RUNNING yet (e.g. still starting)."""
+
+    pass
+
+
 class IntegrationDiscoveryError(HABossError):
     """Failed to discover integrations through all available methods."""
 

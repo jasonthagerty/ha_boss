@@ -327,6 +327,11 @@ class TestHABossServiceStart:
 
         assert "_retry_initial_discovery" not in spawned
         assert service._discovery_failing_since == {}
+        # A notification left by a previous run's failure is cleared
+        manager = service.notification_managers["default"]
+        ids_for = [c.args[0].integration_name for c in manager.notification_id_for.call_args_list]
+        assert "entity_discovery" in ids_for
+        manager.dismiss.assert_any_call(manager.notification_id_for.return_value)
 
     @pytest.mark.asyncio
     async def test_disabled_discovery_is_unchanged(self, service: HABossService) -> None:
@@ -1362,11 +1367,15 @@ class TestDiscoveryFailureNotification:
         )
 
     @staticmethod
-    async def _retry(service: HABossService, outcomes: list[Any]) -> None:
+    async def _retry(
+        service: HABossService, outcomes: list[Any], failing_for: float = 3600.0
+    ) -> None:
+        import time
+
         discovery = MagicMock()
         discovery.discover_and_refresh = AsyncMock(side_effect=outcomes)
         service.entity_discoveries["default"] = discovery
-        service._discovery_failing_since["default"] = 0.0
+        service._discovery_failing_since["default"] = time.monotonic() - failing_for
 
         async def fake_sleep(_delay: float) -> None:
             return None
@@ -1382,6 +1391,40 @@ class TestDiscoveryFailureNotification:
         await self._retry(service, [{"entities_discovered": 2}])
 
         ha.create_persistent_notification.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_quiet_while_failing_for_less_than_threshold(
+        self, service: HABossService
+    ) -> None:
+        """HA still STARTING for a minute or two on reboot: failed retries stay quiet."""
+        _manager, ha = self._manager(service)
+
+        await self._retry(
+            service,
+            [RuntimeError("starting"), RuntimeError("starting"), {"entities_discovered": 2}],
+            failing_for=60,
+        )
+
+        ha.create_persistent_notification.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_dismissed_if_concurrent_refresh_succeeds_while_sending(
+        self, service: HABossService
+    ) -> None:
+        manager = MagicMock()
+        manager.notification_id_for = MagicMock(return_value="haboss_self_check_entity_discovery")
+        manager.dismiss = AsyncMock()
+
+        async def notify_while_refresh_succeeds(*_args: Any, **_kwargs: Any) -> None:
+            service._discovery_failing_since.pop("default", None)
+
+        manager.notify = AsyncMock(side_effect=notify_while_refresh_succeeds)
+        service.notification_managers["default"] = manager
+
+        await self._retry(service, [RuntimeError("down")])
+
+        manager.notify.assert_awaited_once()
+        manager.dismiss.assert_awaited_once_with("haboss_self_check_entity_discovery")
 
     @pytest.mark.asyncio
     async def test_raised_once_when_retries_keep_failing(self, service: HABossService) -> None:

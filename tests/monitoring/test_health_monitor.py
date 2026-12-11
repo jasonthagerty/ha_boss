@@ -1148,15 +1148,48 @@ class TestReportRacingEviction:
             "unavailable",
             datetime.now(UTC) - timedelta(hours=1),
         )
-        health_monitor._report_issue = AsyncMock()  # type: ignore[method-assign]
-        # The refresh evicted it while the alert was going out
-        mock_state_tracker.is_entity_monitored = AsyncMock(return_value=False)
+        mock_state_tracker.is_entity_monitored = AsyncMock(return_value=True)
+
+        async def evict_while_sending(*_args: object) -> None:
+            # The refresh evicted it while the alert was going out
+            mock_state_tracker.is_entity_monitored = AsyncMock(return_value=False)
+            health_monitor.forget_entities({"sensor.gone"})
+
+        health_monitor._report_issue = AsyncMock(  # type: ignore[method-assign]
+            side_effect=evict_while_sending
+        )
 
         await health_monitor._handle_detected_issue(state, "unavailable")
 
         health_monitor._report_issue.assert_awaited_once()
         assert "sensor.gone" not in health_monitor._reported_issues
         assert "sensor.gone" not in health_monitor._issue_tracker
+
+    @pytest.mark.asyncio
+    async def test_evicted_and_readded_during_report_keeps_new_episode(
+        self, health_monitor: HealthMonitor, mock_state_tracker: StateTracker
+    ) -> None:
+        """Evicted then re-added within one send: the new episode isn't marked reported."""
+        state = EntityState("sensor.flip", "unavailable", datetime.now(UTC))
+        health_monitor._issue_tracker["sensor.flip"] = (
+            "unavailable",
+            datetime.now(UTC) - timedelta(hours=1),
+        )
+        mock_state_tracker.is_entity_monitored = AsyncMock(return_value=True)
+        restarted = datetime.now(UTC)
+
+        async def evict_and_readd(*_args: object) -> None:
+            health_monitor.forget_entities({"sensor.flip"})
+            health_monitor._issue_tracker["sensor.flip"] = ("unavailable", restarted)
+
+        health_monitor._report_issue = AsyncMock(  # type: ignore[method-assign]
+            side_effect=evict_and_readd
+        )
+
+        await health_monitor._handle_detected_issue(state, "unavailable")
+
+        assert "sensor.flip" not in health_monitor._reported_issues
+        assert health_monitor._issue_tracker["sensor.flip"] == ("unavailable", restarted)
 
     @pytest.mark.asyncio
     async def test_still_monitored_is_marked_reported(

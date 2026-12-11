@@ -21,6 +21,7 @@ from ha_boss.core.database import (
     Script,
     ScriptEntity,
 )
+from ha_boss.core.exceptions import HomeAssistantNotReadyError
 from ha_boss.core.ha_client import HomeAssistantClient
 
 logger = logging.getLogger(__name__)
@@ -278,7 +279,9 @@ class EntityDiscoveryService:
                 # their alerts dismissed). Defer until HA reports RUNNING.
                 ha_state = (await self.ha_client.get_config()).get("state")
                 if ha_state is not None and ha_state != "RUNNING":
-                    raise RuntimeError(f"Home Assistant is not running yet (state={ha_state})")
+                    raise HomeAssistantNotReadyError(
+                        f"Home Assistant is not running yet (state={ha_state})"
+                    )
 
                 # Fetch and process automations, scenes, scripts
                 if self.config.monitoring.auto_discovery.enabled:
@@ -311,6 +314,11 @@ class EntityDiscoveryService:
                     f"{stats['scenes_found']} scenes, {stats['scripts_found']} scripts, "
                     f"{stats['entities_discovered']} entities discovered ({duration:.2f}s)"
                 )
+
+            except HomeAssistantNotReadyError as e:
+                # Expected while HA restarts: deferred, not a failed refresh
+                logger.warning(f"Discovery refresh deferred: {e}")
+                raise
 
             except Exception as e:
                 duration = time.time() - start_time
