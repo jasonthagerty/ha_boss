@@ -15,7 +15,6 @@ from ha_boss.core.exceptions import (
     DatabaseError,
 )
 from ha_boss.core.types import HealthIssue
-from ha_boss.discovery.integration_manager import IntegrationDiscovery
 from ha_boss.monitoring.health_monitor import HealthMonitor
 from ha_boss.monitoring.state_tracker import EntityState, StateTracker
 from ha_boss.monitoring.websocket_client import WebSocketClient
@@ -97,7 +96,6 @@ class HABossService:
         self.websocket_clients: dict[str, WebSocketClient] = {}
         self.state_trackers: dict[str, StateTracker] = {}
         self.health_monitors: dict[str, HealthMonitor] = {}
-        self.integration_discoveries: dict[str, IntegrationDiscovery] = {}
         self.entity_discoveries: dict[str, EntityDiscoveryService | None] = {}
         self.integration_classifiers: dict[str, IntegrationClassifier | None] = {}
         self.notification_managers: dict[str, NotificationManager] = {}
@@ -154,11 +152,6 @@ class HABossService:
         return self.health_monitors.get(self._get_default_instance_id())
 
     @property
-    def integration_discovery(self) -> IntegrationDiscovery | None:
-        """Get the default integration discovery for backward compatibility."""
-        return self.integration_discoveries.get(self._get_default_instance_id())
-
-    @property
     def entity_discovery(self) -> "EntityDiscoveryService | None":
         """Get the default entity discovery for backward compatibility."""
         return self.entity_discoveries.get(self._get_default_instance_id())
@@ -213,21 +206,7 @@ class HABossService:
         except Exception as e:
             logger.warning(f"[{instance_id}] Startup self-check failed to run: {e}")
 
-        # 3. Discover integrations
-        logger.info(f"[{instance_id}] Discovering integrations...")
-        self.integration_discoveries[instance_id] = IntegrationDiscovery(
-            ha_client=self.ha_clients[instance_id],
-            database=self.database,
-            config=self.config,
-        )
-        # Attempt discovery but don't fail if it doesn't work
-        try:
-            await self.integration_discoveries[instance_id].discover_all()
-            logger.info(f"[{instance_id}] ✓ Integration discovery completed")
-        except Exception as e:
-            logger.warning(f"[{instance_id}] Integration discovery failed, continuing anyway: {e}")
-
-        # 4. Entity discovery from automations/scenes/scripts
+        # 3. Entity discovery from automations/scenes/scripts
         if self.config.monitoring.auto_discovery.enabled:
             from ha_boss.discovery.entity_discovery import EntityDiscoveryService
 
@@ -282,15 +261,13 @@ class HABossService:
 
         self.state_trackers[instance_id] = StateTracker(
             instance_id=instance_id,
-            database=self.database,
             # Wire in discovery so the tracker only caches (and the health monitor
             # only checks) entities that auto-discovery found in automations/scenes/
             # scripts. Without this the REST snapshot below loads ALL entities
             # unfiltered, the monitored set is effectively "everything", and
             # unreferenced cloud entities (PSN, Plex, Life360) get flagged when they
-            # flap. integration_discovery feeds entity→integration mapping.
+            # flap.
             entity_discovery=self.entity_discoveries.get(instance_id),
-            integration_discovery=self.integration_discoveries.get(instance_id),
             on_state_updated=on_state_updated_wrapper,
         )
 
@@ -317,7 +294,6 @@ class HABossService:
         classifier = IntegrationClassifier(
             ha_client=self.ha_clients[instance_id],
             config=self.config,
-            database=self.database,
             instance_id=instance_id,
         )
         self.integration_classifiers[instance_id] = classifier
@@ -427,13 +403,12 @@ class HABossService:
         1. Database initialization
         2. Home Assistant client connection + test
         3. Notification manager
-        4. Integration discovery
-        5. Entity discovery (auto-discovery from automations/scenes/scripts)
-        6. State tracker with REST snapshot (filtered by discovery)
-        7. Health monitor
-        8. Escalation manager
-        9. WebSocket connection and subscription
-        10. Background monitoring tasks (including periodic discovery)
+        4. Entity discovery (auto-discovery from automations/scenes/scripts)
+        5. State tracker with REST snapshot (filtered by discovery)
+        6. Health monitor
+        7. Escalation manager
+        8. WebSocket connection and subscription
+        9. Background monitoring tasks (including periodic discovery)
 
         Raises:
             DatabaseError: Database initialization failed

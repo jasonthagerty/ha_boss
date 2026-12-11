@@ -3,9 +3,24 @@
 import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, Index, Integer, String, Text, select
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    DateTime,
+    Float,
+    Index,
+    Integer,
+    String,
+    Text,
+    column,
+    delete,
+    select,
+    table,
+    text,
+)
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -39,42 +54,6 @@ class DatabaseVersion(Base):
         return f"<DatabaseVersion(v{self.version}, {self.applied_at})>"
 
 
-class Entity(Base):
-    """Entity registry and monitoring status."""
-
-    __tablename__ = "entities"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    instance_id: Mapped[str] = mapped_column(
-        String(255), nullable=False, index=True, default="default"
-    )
-    entity_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
-    domain: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
-    friendly_name: Mapped[str | None] = mapped_column(String(255))
-    device_id: Mapped[str | None] = mapped_column(String(255), index=True)
-    integration_id: Mapped[str | None] = mapped_column(String(255), index=True)
-    last_seen: Mapped[datetime] = mapped_column(DateTime, nullable=False)
-    last_state: Mapped[str | None] = mapped_column(String(255))
-    is_monitored: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    healing_suppressed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=lambda: datetime.now(UTC), nullable=False
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime,
-        default=lambda: datetime.now(UTC),
-        onupdate=lambda: datetime.now(UTC),
-        nullable=False,
-    )
-
-    __table_args__ = (
-        Index("ix_entities_instance_entity", "instance_id", "entity_id", unique=True),
-    )
-
-    def __repr__(self) -> str:
-        return f"<Entity({self.instance_id}:{self.entity_id}, state={self.last_state})>"
-
-
 class HealthEvent(Base):
     """Health events for monitored entities."""
 
@@ -95,67 +74,6 @@ class HealthEvent(Base):
 
     def __repr__(self) -> str:
         return f"<HealthEvent({self.instance_id}:{self.entity_id}, {self.event_type}, {self.timestamp})>"
-
-
-class Integration(Base):
-    """Integration registry for discovered integrations."""
-
-    __tablename__ = "integrations"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    instance_id: Mapped[str] = mapped_column(
-        String(255), nullable=False, index=True, default="default"
-    )
-    entry_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
-    domain: Mapped[str] = mapped_column(String(100), nullable=False, index=True)
-    title: Mapped[str] = mapped_column(String(255), nullable=False)
-    source: Mapped[str | None] = mapped_column(String(50))
-    # HA manifest iot_class: cloud_polling / cloud_push / local_polling / local_push /
-    # calculated / assumed_state. Used to treat internet-dependent integrations gently.
-    iot_class: Mapped[str | None] = mapped_column(String(50))
-    entity_ids: Mapped[str | None] = mapped_column(Text)  # JSON string of entity IDs
-    is_discovered: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    disabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    last_successful_reload: Mapped[datetime | None] = mapped_column(DateTime)
-    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    circuit_breaker_open_until: Mapped[datetime | None] = mapped_column(DateTime)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=lambda: datetime.now(UTC), nullable=False
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime,
-        default=lambda: datetime.now(UTC),
-        onupdate=lambda: datetime.now(UTC),
-        nullable=False,
-    )
-
-    __table_args__ = (
-        Index("ix_integrations_instance_entry", "instance_id", "entry_id", unique=True),
-    )
-
-    def __repr__(self) -> str:
-        return f"<Integration({self.instance_id}:{self.domain}, {self.title})>"
-
-
-class StateHistory(Base):
-    """Historical state changes for pattern analysis."""
-
-    __tablename__ = "state_history"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    instance_id: Mapped[str] = mapped_column(
-        String(255), nullable=False, index=True, default="default"
-    )
-    entity_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
-    old_state: Mapped[str | None] = mapped_column(String(255))
-    new_state: Mapped[str] = mapped_column(String(255), nullable=False)
-    timestamp: Mapped[datetime] = mapped_column(
-        DateTime, default=lambda: datetime.now(UTC), nullable=False, index=True
-    )
-    context: Mapped[dict[str, Any] | None] = mapped_column(JSON)  # time_of_day, day_of_week, etc.
-
-    def __repr__(self) -> str:
-        return f"<StateHistory({self.instance_id}:{self.entity_id}, {self.old_state}→{self.new_state})>"
 
 
 # Phase 2: Pattern Collection Models
@@ -703,14 +621,21 @@ class Database:
                 await session.delete(event)
             deleted_counts["health_events"] = len(old_events)
 
-            # Clean up old state history
-            result = await session.execute(
-                select(StateHistory).where(StateHistory.timestamp < cutoff_date)
+            # state_history is no longer written or modelled (fresh installs don't
+            # create it), but databases from older versions still have the table:
+            # keep pruning it so its rows age out.
+            exists = await session.scalar(
+                text("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'state_history'")
             )
-            old_history = result.scalars().all()
-            for history in old_history:
-                await session.delete(history)
-            deleted_counts["state_history"] = len(old_history)
+            if exists:
+                legacy_history = table("state_history", column("timestamp", DateTime))
+                pruned = cast(
+                    CursorResult[Any],
+                    await session.execute(
+                        delete(legacy_history).where(legacy_history.c.timestamp < cutoff_date)
+                    ),
+                )
+                deleted_counts["state_history"] = pruned.rowcount
 
             await session.commit()
 

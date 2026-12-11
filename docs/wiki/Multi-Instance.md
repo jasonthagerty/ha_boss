@@ -197,7 +197,7 @@ HABossService
 │   │   ├── websocket_client  (WebSocket connection)
 │   │   ├── state_tracker     (Entity state cache)
 │   │   ├── health_monitor    (Health checking)
-│   │   ├── integration_discovery
+│   │   ├── integration_classifier
 │   │   ├── entity_discovery
 │   │   └── notification_manager
 │   │
