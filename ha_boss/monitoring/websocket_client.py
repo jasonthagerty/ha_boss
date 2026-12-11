@@ -14,6 +14,7 @@ from ha_boss.core.config import Config, HomeAssistantInstance
 from ha_boss.core.exceptions import (
     HomeAssistantAuthError,
     HomeAssistantConnectionError,
+    HomeAssistantNotReadyError,
 )
 
 if TYPE_CHECKING:
@@ -245,32 +246,17 @@ class WebSocketClient:
             if domain == "automation" and service == "reload":
                 if self.config.monitoring.auto_discovery.refresh_on_automation_reload:
                     logger.info("Automation reload detected, triggering discovery refresh")
-                    try:
-                        await self.entity_discovery.discover_and_refresh(
-                            trigger_type="event", trigger_source="automation_reload"
-                        )
-                    except Exception as e:
-                        logger.error(f"Discovery refresh failed after automation reload: {e}")
+                    await self._refresh_discovery("automation")
 
             elif domain == "scene" and service == "reload":
                 if self.config.monitoring.auto_discovery.refresh_on_scene_reload:
                     logger.info("Scene reload detected, triggering discovery refresh")
-                    try:
-                        await self.entity_discovery.discover_and_refresh(
-                            trigger_type="event", trigger_source="scene_reload"
-                        )
-                    except Exception as e:
-                        logger.error(f"Discovery refresh failed after scene reload: {e}")
+                    await self._refresh_discovery("scene")
 
             elif domain == "script" and service == "reload":
                 if self.config.monitoring.auto_discovery.refresh_on_script_reload:
                     logger.info("Script reload detected, triggering discovery refresh")
-                    try:
-                        await self.entity_discovery.discover_and_refresh(
-                            trigger_type="event", trigger_source="script_reload"
-                        )
-                    except Exception as e:
-                        logger.error(f"Discovery refresh failed after script reload: {e}")
+                    await self._refresh_discovery("script")
 
         # Dispatch to optional action-verification callback (additive — runs after
         # existing reload and tracking logic above, never replaces them).
@@ -279,6 +265,23 @@ class WebSocketClient:
                 await self.on_service_call(data)
             except Exception as e:
                 logger.error(f"Error in on_service_call callback: {e}", exc_info=True)
+
+    async def _refresh_discovery(self, domain: str) -> None:
+        """Run a reload-triggered discovery refresh, containing its failure to a log line.
+
+        Args:
+            domain: Reloaded domain (automation/scene/script)
+        """
+        if self.entity_discovery is None:
+            return
+        try:
+            await self.entity_discovery.discover_and_refresh(
+                trigger_type="event", trigger_source=f"{domain}_reload"
+            )
+        except HomeAssistantNotReadyError:
+            pass  # discover_and_refresh logged it as a warning; the next refresh retries
+        except Exception as e:
+            logger.error(f"Discovery refresh failed after {domain} reload: {e}")
 
     async def _listen_loop(self) -> None:
         """Main message listening loop.
