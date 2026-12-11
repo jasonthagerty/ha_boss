@@ -191,11 +191,12 @@ Every successful refresh is applied to monitoring right away:
   stay monitored instead of being dropped; the next successful fetch updates them. This
   also applies when the fetch fails every time (e.g. an automation the config API can't
   serve): its last-known entities stay monitored until it is deleted or disabled.
-- **An empty automation or script list is treated as a glitch.** If Home Assistant reports
-  no automations (or no scripts) while some were discovered before, their entities are
-  kept and a warning is logged (this survives restarts: the relationships are stored).
-  So deleting your *last* automation (or script) keeps its entities monitored until any
-  automation (or script) exists again; use `monitoring.exclude` to drop them sooner.
+- **An empty automation, scene or script list is treated as a glitch.** If Home Assistant
+  reports no automations (or no scenes, or no scripts) while some were discovered before,
+  their entities are kept and a warning is logged (this survives restarts: the
+  relationships are stored). So deleting your *last* automation (or scene, or script)
+  keeps its entities monitored until one exists again; use `monitoring.exclude` to drop
+  them sooner.
 
 ## Use Cases
 

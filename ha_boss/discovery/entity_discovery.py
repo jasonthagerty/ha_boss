@@ -406,6 +406,8 @@ class EntityDiscoveryService:
                     f"Could not fetch config for {entity_id} (id={config_id}); keeping its "
                     f"previously discovered entities: {e}"
                 )
+                # A new automation gets no Automation row until a fetch succeeds; nothing
+                # reads that row (monitoring, stats and self-test use the relationships)
                 return
         else:
             logger.warning(
@@ -504,12 +506,11 @@ class EntityDiscoveryService:
         logger.debug(f"Processing {len(scenes)} scenes")
 
         # Clear existing scene relationships (scenes carry their entities in their
-        # state attributes, so every scene is fully re-extracted below)
-        async with self.database.async_session() as session:
-            await session.execute(
-                delete(SceneEntity).where(SceneEntity.instance_id == self.ha_client.instance_id)
-            )
-            await session.commit()
+        # state attributes, so every scene is fully re-extracted below). An empty
+        # list while rows exist is treated as a glitch and keeps them.
+        await self._prune_relationships(
+            SceneEntity, SceneEntity.scene_id, [s.get("entity_id", "") for s in scenes], "scenes"
+        )
 
         # Process each scene
         for scene_state in scenes:
@@ -633,7 +634,7 @@ class EntityDiscoveryService:
 
     async def _prune_relationships(
         self,
-        table: type[AutomationEntity] | type[ScriptEntity],
+        table: type[AutomationEntity] | type[SceneEntity] | type[ScriptEntity],
         item_column: Any,
         item_ids: list[str],
         kind: str,
@@ -646,10 +647,10 @@ class EntityDiscoveryService:
         warning.
 
         Args:
-            table: Relationship table (AutomationEntity or ScriptEntity)
-            item_column: Its automation/script id column
-            item_ids: Entity IDs of the automations/scripts HA reported
-            kind: "automations" or "scripts", for the log
+            table: Relationship table (AutomationEntity, SceneEntity or ScriptEntity)
+            item_column: Its automation/scene/script id column
+            item_ids: Entity IDs of the automations/scenes/scripts HA reported
+            kind: "automations", "scenes" or "scripts", for the log
         """
         instance_id = self.ha_client.instance_id
         async with self.database.async_session() as session:
@@ -699,6 +700,8 @@ class EntityDiscoveryService:
                     f"Could not fetch config for {entity_id}; keeping its previously "
                     f"discovered entities: {e}"
                 )
+                # A new script gets no Script row until a fetch succeeds; nothing reads
+                # that row (monitoring, stats and self-test use the relationships)
                 return
 
         # Extract entity references
@@ -912,6 +915,8 @@ class EntityDiscoveryService:
                 except asyncio.CancelledError:
                     logger.info("Periodic refresh task cancelled")
                     break
+                except HomeAssistantNotReadyError:
+                    pass  # discover_and_refresh logged it as a warning; retried next interval
                 except Exception as e:
                     logger.error(f"Periodic refresh failed: {e}", exc_info=True)
                     # Continue running despite errors

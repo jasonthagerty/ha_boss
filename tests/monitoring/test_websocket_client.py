@@ -666,3 +666,36 @@ async def test_is_connected_false_while_reconnecting(ws_client):
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+
+
+@pytest.mark.asyncio
+async def test_reload_refresh_deferred_logs_no_error(mock_config, caplog):
+    """HA not RUNNING yet: the reload-triggered refresh is quietly deferred."""
+    from ha_boss.core.exceptions import HomeAssistantNotReadyError
+
+    discovery = MagicMock()
+    discovery.discover_and_refresh = AsyncMock(
+        side_effect=HomeAssistantNotReadyError("Home Assistant is not running yet")
+    )
+    instance = mock_config.home_assistant.get_default_instance()
+    client = WebSocketClient(instance, mock_config, entity_discovery=discovery)
+
+    with caplog.at_level("DEBUG"):
+        await client._handle_service_call({"domain": "automation", "service": "reload"})
+
+    discovery.discover_and_refresh.assert_awaited_once_with(
+        trigger_type="event", trigger_source="automation_reload"
+    )
+    assert not [r for r in caplog.records if r.levelname == "ERROR" or r.exc_info]
+
+
+@pytest.mark.asyncio
+async def test_reload_refresh_failure_logged_as_error(mock_config, caplog):
+    discovery = MagicMock()
+    discovery.discover_and_refresh = AsyncMock(side_effect=RuntimeError("boom"))
+    instance = mock_config.home_assistant.get_default_instance()
+    client = WebSocketClient(instance, mock_config, entity_discovery=discovery)
+
+    await client._handle_service_call({"domain": "script", "service": "reload"})
+
+    assert "Discovery refresh failed after script reload: boom" in caplog.text

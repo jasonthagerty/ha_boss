@@ -503,3 +503,61 @@ async def test_no_warning_when_there_never_were_scripts(
         assert "reported no" not in caplog.text
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_empty_scene_list_keeps_relationships(tmp_path, config, ha_client, caplog) -> None:
+    from ha_boss.core.database import SceneEntity
+
+    db = await init_database(tmp_path / "test.db")
+    try:
+        scene = {
+            "entity_id": "scene.movie",
+            "state": "scening",
+            "attributes": {"entity_id": ["light.tv_backlight"]},
+        }
+        ha_client.get_states = AsyncMock(return_value=[scene])
+        service = EntityDiscoveryService(ha_client, db, config)
+        await service._fetch_and_process_scenes()
+        before = await _related(db, SceneEntity)
+        assert before  # the scene's light was discovered
+
+        ha_client.get_states = AsyncMock(return_value=[])
+        with caplog.at_level("WARNING"):
+            await service._fetch_and_process_scenes()
+
+        assert await _related(db, SceneEntity) == before
+        assert "reported no scenes" in caplog.text
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_periodic_refresh_not_ready_logs_no_error(
+    tmp_path, config, ha_client, caplog
+) -> None:
+    """The periodic loop leaves the not-RUNNING deferral at the WARNING it logs itself."""
+    import asyncio
+
+    from ha_boss.core.exceptions import HomeAssistantNotReadyError
+
+    db = await init_database(tmp_path / "test.db")
+    try:
+        service = EntityDiscoveryService(ha_client, db, config)
+        calls = 0
+
+        async def not_ready(**_kwargs: object) -> None:
+            nonlocal calls
+            calls += 1
+            raise HomeAssistantNotReadyError("Home Assistant is not running yet")
+
+        service.discover_and_refresh = not_ready  # type: ignore[method-assign]
+        with caplog.at_level("DEBUG"):
+            await service.start_periodic_refresh(1)
+            while calls < 1:
+                await asyncio.sleep(0.05)
+            await service.stop_periodic_refresh()
+
+        assert not [r for r in caplog.records if r.levelname == "ERROR" or r.exc_info]
+    finally:
+        await db.close()

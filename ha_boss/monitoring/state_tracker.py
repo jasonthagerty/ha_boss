@@ -401,6 +401,8 @@ class StateTracker:
         added = 0
         for state_data in states:
             new_id = state_data.get("entity_id")
+            # Unlocked cache check is only a fast path; only_if_absent re-checks under
+            # the lock, so a live event cached meanwhile is never overwritten.
             if new_id not in monitored or new_id in self._cache:
                 continue
             try:
