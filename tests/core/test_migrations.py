@@ -520,6 +520,34 @@ async def test_v6_migration_skips_missing_entities_table(fresh_database):
 
 
 @pytest.mark.asyncio
+async def test_v12_migration_skips_missing_integrations_table(fresh_database):
+    """v11 -> v12 still records v12 when the (unmodelled) integrations table is absent."""
+    from ha_boss.core.migrations.v12_integration_iot_class import migrate_v11_to_v12
+
+    await fresh_database.init_db()
+    async with fresh_database.async_session() as session:
+        await session.execute(text("DELETE FROM schema_version"))
+        session.add(DatabaseVersion(version=11, applied_at=datetime.now(UTC), description="v11"))
+        await session.commit()
+
+    async with fresh_database.async_session() as session:
+        await migrate_v11_to_v12(session)
+
+    async with fresh_database.async_session() as session:
+        tables = {
+            row[0]
+            for row in await session.execute(
+                text("SELECT name FROM sqlite_master WHERE type = 'table'")
+            )
+        }
+        versions = {
+            row[0] for row in await session.execute(text("SELECT version FROM schema_version"))
+        }
+    assert "integrations" not in tables
+    assert 12 in versions
+
+
+@pytest.mark.asyncio
 async def test_migration_creates_backup(tmp_path):
     """Test that migration creates a backup file."""
     db_path = tmp_path / "test_backup.db"
