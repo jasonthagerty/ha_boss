@@ -273,6 +273,13 @@ class EntityDiscoveryService:
             }
 
             try:
+                # While HA is starting, /api/states is partial: automations or include
+                # matches missing from it would be dropped from the monitored set (and
+                # their alerts dismissed). Defer until HA reports RUNNING.
+                ha_state = (await self.ha_client.get_config()).get("state")
+                if ha_state is not None and ha_state != "RUNNING":
+                    raise RuntimeError(f"Home Assistant is not running yet (state={ha_state})")
+
                 # Fetch and process automations, scenes, scripts
                 if self.config.monitoring.auto_discovery.enabled:
                     stats["automations_found"] = await self._fetch_and_process_automations()
@@ -347,9 +354,18 @@ class EntityDiscoveryService:
 
         logger.debug(f"Processing {len(automations)} automations")
 
-        # Clear existing automation relationships
+        # Drop relationships of automations that are gone (or now skipped as disabled).
+        # Each remaining automation replaces its own rows in _process_automation, so
+        # one whose config fetch fails keeps its previous relationships.
         async with self.database.async_session() as session:
-            await session.execute(delete(AutomationEntity))
+            await session.execute(
+                delete(AutomationEntity).where(
+                    AutomationEntity.instance_id == self.ha_client.instance_id,
+                    AutomationEntity.automation_id.not_in(
+                        [a.get("entity_id", "") for a in automations]
+                    ),
+                )
+            )
             await session.commit()
 
         # Process each automation
@@ -380,7 +396,13 @@ class EntityDiscoveryService:
             try:
                 config = await self.ha_client.get_automation_config(str(config_id))
             except Exception as e:
-                logger.warning(f"Could not fetch config for {entity_id} (id={config_id}): {e}")
+                # Likely transient: keep its previously discovered entities rather than
+                # evicting them (and dismissing their alerts) for one failed fetch.
+                logger.warning(
+                    f"Could not fetch config for {entity_id} (id={config_id}); keeping its "
+                    f"previously discovered entities: {e}"
+                )
+                return
         else:
             logger.warning(
                 f"{entity_id} has no 'id' attribute; cannot fetch config for entity extraction"
@@ -400,6 +422,14 @@ class EntityDiscoveryService:
                 )
             )
             existing = result.scalar_one_or_none()
+
+            # Replace this automation's relationships with the freshly extracted ones
+            await session.execute(
+                delete(AutomationEntity).where(
+                    AutomationEntity.instance_id == instance_id,
+                    AutomationEntity.automation_id == entity_id,
+                )
+            )
 
             trigger_config = config.get("triggers", config.get("trigger"))
             condition_config = config.get("conditions", config.get("condition"))
@@ -469,9 +499,12 @@ class EntityDiscoveryService:
 
         logger.debug(f"Processing {len(scenes)} scenes")
 
-        # Clear existing scene relationships
+        # Clear existing scene relationships (scenes carry their entities in their
+        # state attributes, so every scene is fully re-extracted below)
         async with self.database.async_session() as session:
-            await session.execute(delete(SceneEntity))
+            await session.execute(
+                delete(SceneEntity).where(SceneEntity.instance_id == self.ha_client.instance_id)
+            )
             await session.commit()
 
         # Process each scene
@@ -579,9 +612,15 @@ class EntityDiscoveryService:
         except Exception as e:
             logger.warning(f"Could not fetch entity registry for script object_ids: {e}")
 
-        # Clear existing script relationships
+        # Drop relationships of scripts that are gone; each remaining script replaces
+        # its own rows in _process_script (keeping them if its config fetch fails).
         async with self.database.async_session() as session:
-            await session.execute(delete(ScriptEntity))
+            await session.execute(
+                delete(ScriptEntity).where(
+                    ScriptEntity.instance_id == self.ha_client.instance_id,
+                    ScriptEntity.script_id.not_in([s.get("entity_id", "") for s in scripts]),
+                )
+            )
             await session.commit()
 
         # Process each script
@@ -617,7 +656,11 @@ class EntityDiscoveryService:
             try:
                 config = await self.ha_client.get_script_config(object_id)
             except Exception as e:
-                logger.warning(f"Could not fetch config for {entity_id}: {e}")
+                logger.warning(
+                    f"Could not fetch config for {entity_id}; keeping its previously "
+                    f"discovered entities: {e}"
+                )
+                return
 
         # Extract entity references
         entity_refs = EntityExtractor.extract_from_script(config)
@@ -633,6 +676,14 @@ class EntityDiscoveryService:
                 )
             )
             existing = result.scalar_one_or_none()
+
+            # Replace this script's relationships with the freshly extracted ones
+            await session.execute(
+                delete(ScriptEntity).where(
+                    ScriptEntity.instance_id == instance_id,
+                    ScriptEntity.script_id == entity_id,
+                )
+            )
 
             if existing:
                 # Update existing record
@@ -694,19 +745,14 @@ class EntityDiscoveryService:
         """
         # Get all auto-discovered entities from database
         auto_discovered: set[str] = set()
+        instance_id = self.ha_client.instance_id
 
         async with self.database.async_session() as session:
-            # Get entities from automation relationships
-            result = await session.execute(select(AutomationEntity.entity_id).distinct())
-            auto_discovered.update(entity_id for (entity_id,) in result.all())
-
-            # Get entities from scene relationships
-            result = await session.execute(select(SceneEntity.entity_id).distinct())
-            auto_discovered.update(entity_id for (entity_id,) in result.all())
-
-            # Get entities from script relationships
-            result = await session.execute(select(ScriptEntity.entity_id).distinct())
-            auto_discovered.update(entity_id for (entity_id,) in result.all())
+            for table in (AutomationEntity, SceneEntity, ScriptEntity):
+                result = await session.execute(
+                    select(table.entity_id).where(table.instance_id == instance_id).distinct()
+                )
+                auto_discovered.update(entity_id for (entity_id,) in result.all())
 
         self._auto_discovered_entities = auto_discovered
 

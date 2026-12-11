@@ -178,6 +178,9 @@ async def test_service_handles_ha_unavailable(integration_config: Config) -> Non
 @pytest.mark.asyncio
 async def test_service_state_update_flow(integration_config: Config) -> None:
     """Test the flow: WebSocket event -> State update -> Health check."""
+    # Discovery off so sensor.test is monitored (no automations reference it)
+    integration_config.monitoring.auto_discovery.enabled = False
+
     with (
         patch("ha_boss.service.main.Database") as mock_db_class,
         patch(
@@ -245,24 +248,24 @@ async def test_service_state_update_flow(integration_config: Config) -> None:
         with patch("asyncio.create_task", side_effect=mock_create_task):
             await service.start()
 
-        # Simulate WebSocket state change event
+        # Simulate a WebSocket state_changed event (the shape WebSocketClient passes on)
         state_change_event = {
-            "data": {
-                "new_state": {
-                    "entity_id": "sensor.test",
-                    "state": "unavailable",
-                    "last_updated": datetime.now(UTC).isoformat(),
-                    "attributes": {},
-                }
-            }
+            "entity_id": "sensor.test",
+            "old_state": {"entity_id": "sensor.test", "state": "available"},
+            "new_state": {
+                "entity_id": "sensor.test",
+                "state": "unavailable",
+                "last_updated": datetime.now(UTC).isoformat(),
+                "attributes": {},
+            },
         }
 
-        # Process the event with instance_id
         await service._on_websocket_state_changed("default", state_change_event)
 
-        # Note: State tracker updates are mocked for persistence
-        # The actual state handling logic is tested in state_tracker unit tests
-        # Here we just verify the event was processed without errors
+        # The tracker took the update and the health monitor started its grace period
+        cached = await service.state_tracker.get_state("sensor.test")
+        assert cached is not None and cached.state == "unavailable"
+        assert service.health_monitor._issue_tracker["sensor.test"][0] == "unavailable"
 
         # Clean up
         await service.stop()

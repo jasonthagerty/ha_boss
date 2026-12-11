@@ -141,6 +141,9 @@ notifications:
 # alerts when the stamp goes stale (e.g. no beat for 3x the interval), so HA
 # itself notices a dead/hung HA Boss. Create the helper in HA first
 # (Settings -> Devices & Services -> Helpers -> Date and/or time).
+# The beat is also withheld while HA Boss is blind: the WebSocket event stream is
+# down (require_websocket, default true), or entity discovery has been failing
+# since startup for 15+ minutes (it monitors nothing until discovery succeeds).
 heartbeat:
   enabled: false
   entity_id: "input_datetime.ha_boss_heartbeat"

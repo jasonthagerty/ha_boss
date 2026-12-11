@@ -1134,3 +1134,42 @@ class TestForgetEntities:
         await health_monitor._check_all_entities()
 
         assert "sensor.gone" not in health_monitor._issue_tracker
+
+
+class TestReportRacingEviction:
+    """An entity evicted while its alert is being reported is not left as reported."""
+
+    @pytest.mark.asyncio
+    async def test_evicted_during_report_is_forgotten(
+        self, health_monitor: HealthMonitor, mock_state_tracker: StateTracker
+    ) -> None:
+        state = EntityState("sensor.gone", "unavailable", datetime.now(UTC))
+        health_monitor._issue_tracker["sensor.gone"] = (
+            "unavailable",
+            datetime.now(UTC) - timedelta(hours=1),
+        )
+        health_monitor._report_issue = AsyncMock()  # type: ignore[method-assign]
+        # The refresh evicted it while the alert was going out
+        mock_state_tracker.is_entity_monitored = AsyncMock(return_value=False)
+
+        await health_monitor._handle_detected_issue(state, "unavailable")
+
+        health_monitor._report_issue.assert_awaited_once()
+        assert "sensor.gone" not in health_monitor._reported_issues
+        assert "sensor.gone" not in health_monitor._issue_tracker
+
+    @pytest.mark.asyncio
+    async def test_still_monitored_is_marked_reported(
+        self, health_monitor: HealthMonitor, mock_state_tracker: StateTracker
+    ) -> None:
+        state = EntityState("sensor.here", "unavailable", datetime.now(UTC))
+        health_monitor._issue_tracker["sensor.here"] = (
+            "unavailable",
+            datetime.now(UTC) - timedelta(hours=1),
+        )
+        health_monitor._report_issue = AsyncMock()  # type: ignore[method-assign]
+        mock_state_tracker.is_entity_monitored = AsyncMock(return_value=True)
+
+        await health_monitor._handle_detected_issue(state, "unavailable")
+
+        assert "sensor.here" in health_monitor._reported_issues

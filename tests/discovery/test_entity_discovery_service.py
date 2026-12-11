@@ -28,6 +28,7 @@ def ha_client() -> MagicMock:
     client = MagicMock()
     client.instance_id = "default"
     client.get_states = AsyncMock(return_value=[])
+    client.get_config = AsyncMock(return_value={"state": "RUNNING"})
     client.get_automation_config = AsyncMock()
     client.get_script_config = AsyncMock()
     client.get_entity_registry = AsyncMock(return_value=[])
@@ -286,5 +287,155 @@ async def test_include_picks_up_new_matching_entities_on_refresh(tmp_path, ha_cl
         )
         await service.discover_and_refresh(trigger_type="periodic")
         assert service.get_monitored_entities() == {"input_boolean.a", "input_boolean.b"}
+    finally:
+        await db.close()
+
+
+async def _related(db, table, instance_id: str = "default") -> set[str]:
+    async with db.async_session() as session:
+        result = await session.execute(
+            select(table.entity_id).where(table.instance_id == instance_id).distinct()
+        )
+        return {row[0] for row in result.all()}
+
+
+MODERN_AUTOMATION_ENTITIES = {
+    "media_player.family_room_appletv",
+    "sensor.sync_box_hdmi4_status",
+    "light.family_room",
+}
+
+
+@pytest.mark.asyncio
+async def test_failed_automation_fetch_keeps_previous_relationships(
+    tmp_path, config, ha_client
+) -> None:
+    """One timed-out config fetch must not drop (and so evict) that automation's entities."""
+    db = await init_database(tmp_path / "test.db")
+    try:
+        ha_client.get_states = AsyncMock(return_value=[AUTOMATION_STATE])
+        ha_client.get_automation_config = AsyncMock(return_value=MODERN_AUTOMATION_CONFIG)
+        service = EntityDiscoveryService(ha_client, db, config)
+        await service._fetch_and_process_automations()
+
+        ha_client.get_automation_config = AsyncMock(side_effect=TimeoutError("slow HA"))
+        await service._fetch_and_process_automations()
+
+        assert await _related(db, AutomationEntity) == MODERN_AUTOMATION_ENTITIES
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_automation_relationships_follow_config_and_removal(
+    tmp_path, config, ha_client
+) -> None:
+    """A changed config replaces the automation's rows; a removed automation's rows go."""
+    db = await init_database(tmp_path / "test.db")
+    try:
+        ha_client.get_states = AsyncMock(return_value=[AUTOMATION_STATE])
+        ha_client.get_automation_config = AsyncMock(return_value=MODERN_AUTOMATION_CONFIG)
+        service = EntityDiscoveryService(ha_client, db, config)
+        await service._fetch_and_process_automations()
+
+        ha_client.get_automation_config = AsyncMock(
+            return_value={
+                "id": "1747334278571",
+                "triggers": [{"trigger": "state", "entity_id": "light.family_room"}],
+            }
+        )
+        await service._fetch_and_process_automations()
+        assert await _related(db, AutomationEntity) == {"light.family_room"}
+
+        ha_client.get_states = AsyncMock(return_value=[])  # automation deleted
+        await service._fetch_and_process_automations()
+        assert await _related(db, AutomationEntity) == set()
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_failed_script_fetch_keeps_previous_relationships(
+    tmp_path, config, ha_client
+) -> None:
+    db = await init_database(tmp_path / "test.db")
+    try:
+        state = {"entity_id": "script.vacuum", "state": "off", "attributes": {}}
+        ha_client.get_states = AsyncMock(return_value=[state])
+        ha_client.get_script_config = AsyncMock(
+            return_value={
+                "sequence": [{"action": "vacuum.start", "target": {"entity_id": "vacuum.roo"}}]
+            }
+        )
+        service = EntityDiscoveryService(ha_client, db, config)
+        await service._fetch_and_process_scripts()
+
+        ha_client.get_script_config = AsyncMock(side_effect=TimeoutError("slow HA"))
+        await service._fetch_and_process_scripts()
+        assert await _related(db, ScriptEntity) == {"vacuum.roo"}
+
+        ha_client.get_states = AsyncMock(return_value=[])  # script deleted
+        await service._fetch_and_process_scripts()
+        assert await _related(db, ScriptEntity) == set()
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_refresh_deferred_while_ha_is_starting(tmp_path, ha_client) -> None:
+    """A partial /api/states during an HA restart must not shrink the monitored set."""
+    config = Config(
+        home_assistant={"url": "http://localhost:8123", "token": "test_token"},
+        monitoring={"include": ["input_boolean.*"]},
+    )
+    db = await init_database(tmp_path / "test.db")
+    try:
+        on_refreshed = AsyncMock()
+        ha_client.get_states = AsyncMock(return_value=[_state("input_boolean.a")])
+        service = EntityDiscoveryService(ha_client, db, config, on_refreshed=on_refreshed)
+        await service.discover_and_refresh(trigger_type="startup")
+        assert service.get_monitored_entities() == {"input_boolean.a"}
+
+        ha_client.get_config = AsyncMock(return_value={"state": "STARTING"})
+        ha_client.get_states = AsyncMock(return_value=[])  # not loaded yet
+        with pytest.raises(RuntimeError, match="not running"):
+            await service.discover_and_refresh(trigger_type="periodic")
+
+        assert service.get_monitored_entities() == {"input_boolean.a"}
+        on_refreshed.assert_awaited_once()  # only for the successful refresh
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_instances_keep_separate_relationships(tmp_path, config, ha_client) -> None:
+    """Refreshing one instance must not delete or read another instance's rows."""
+    db = await init_database(tmp_path / "test.db")
+    try:
+        ha_client.get_states = AsyncMock(return_value=[AUTOMATION_STATE])
+        ha_client.get_automation_config = AsyncMock(return_value=MODERN_AUTOMATION_CONFIG)
+        first = EntityDiscoveryService(ha_client, db, config)
+
+        other_client = MagicMock()
+        other_client.instance_id = "upstairs"
+        other_client.get_config = AsyncMock(return_value={"state": "RUNNING"})
+        other_client.get_states = AsyncMock(
+            return_value=[
+                {"entity_id": "automation.upstairs", "state": "on", "attributes": {"id": "up"}}
+            ]
+        )
+        other_client.get_automation_config = AsyncMock(
+            return_value={"triggers": [{"trigger": "state", "entity_id": "light.upstairs"}]}
+        )
+        other_client.get_entity_registry = AsyncMock(return_value=[])
+        second = EntityDiscoveryService(other_client, db, config)
+
+        await first.discover_and_refresh(trigger_type="startup")
+        await second.discover_and_refresh(trigger_type="startup")
+        await first.discover_and_refresh(trigger_type="periodic")
+
+        assert first.get_monitored_entities() == MODERN_AUTOMATION_ENTITIES
+        assert second.get_monitored_entities() == {"light.upstairs"}
+        assert await _related(db, AutomationEntity, "upstairs") == {"light.upstairs"}
     finally:
         await db.close()

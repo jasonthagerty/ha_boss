@@ -147,11 +147,18 @@ Discovery automatically refreshes in these situations:
 ### 1. Startup (Always)
 Every time HA Boss starts, discovery runs to build the initial monitored set.
 
-If that first run fails (e.g. Home Assistant is still starting), HA Boss monitors **no**
-entities rather than all of them, logs a warning, and retries after 30s, doubling up to
-5 minutes (or `refresh_interval_seconds`, if shorter). Retries happen even with
-`refresh_interval_seconds: 0`. Monitoring starts when a retry (or a periodic or
-reload-triggered refresh) succeeds.
+If that first run fails, HA Boss monitors **no** entities rather than all of them. It
+logs a warning, raises a persistent notification in Home Assistant ("HA Boss self-check
+warning": entity discovery failed, monitoring NO entities), and retries after 30s,
+doubling up to 5 minutes (or `refresh_interval_seconds`, if shorter). Retries happen even
+with `refresh_interval_seconds: 0`. Monitoring starts when a retry (or a periodic or
+reload-triggered refresh) succeeds, and the notification is dismissed then. If discovery
+is still failing 15 minutes after startup, the [heartbeat](Configuration) is withheld so
+Home Assistant's dead-man's-switch automation reports HA Boss as down.
+
+A refresh is deferred (it fails and changes nothing) while Home Assistant reports it is
+not yet `RUNNING`: during a restart its entity list is incomplete, and entities missing
+from it would otherwise be dropped from monitoring.
 
 ### 2. Periodic (Hourly)
 Background task refreshes discovery every hour (configurable via `refresh_interval_seconds`).
@@ -169,8 +176,12 @@ Every successful refresh is applied to monitoring right away:
   need to wait for it to change state.
 - **Entities that left the monitored set** (no longer referenced, or no longer matching
   `include`) stop being monitored. A pending grace period is dropped, so they never alert.
-  If one had already alerted, that alert is dismissed (no recovery notification is sent):
-  HA Boss no longer watches the entity, so it could not clear the alert later.
+  If one had already alerted and `notifications.on_issue_detected` is on, that alert is
+  dismissed (no recovery notification is sent): HA Boss no longer watches the entity, so
+  it could not clear the alert later.
+- **A failed config fetch keeps what was known.** If one automation's or script's config
+  can't be fetched during a refresh (e.g. a timeout), its previously discovered entities
+  stay monitored instead of being dropped; the next successful fetch updates them.
 
 ## Use Cases
 

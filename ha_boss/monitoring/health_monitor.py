@@ -293,7 +293,12 @@ class HealthMonitor:
             # Grace period elapsed - report if not already reported
             if entity_id not in self._reported_issues:
                 await self._report_issue(entity_state, issue_type, first_detected)
-                self._reported_issues.add(entity_id)
+                if await self.state_tracker.is_entity_monitored(entity_id):
+                    self._reported_issues.add(entity_id)
+                else:
+                    # Evicted by a discovery refresh while the alert went out (the
+                    # service dismisses it): forget it rather than track it forever.
+                    self._issue_tracker.pop(entity_id, None)
 
         else:
             # New issue detected - start tracking
