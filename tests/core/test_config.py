@@ -687,6 +687,41 @@ def test_documented_nested_env_vars(
     assert getattr(getattr(config, section), field) == expected
 
 
+@pytest.mark.parametrize(
+    "var,value,read,expected",
+    [
+        (
+            "MONITORING__AUTO_DISCOVERY__ENABLED",
+            "false",
+            lambda c: c.monitoring.auto_discovery.enabled,
+            False,
+        ),
+        (
+            "MONITORING__EXCLUDE",
+            '["sensor.a*", "sun.sun"]',
+            lambda c: c.monitoring.exclude,
+            ["sensor.a*", "sun.sun"],
+        ),
+    ],
+    ids=["two_level_nested", "json_list"],
+)
+def test_nested_env_var_shapes(tmp_path, clean_env, var, value, read, expected):
+    """SECTION__SUB__FIELD reaches nested sections; list settings take JSON."""
+    clean_env.setenv(var, value)
+    config_file = _write_config(tmp_path, {"home_assistant": {"url": "http://h", "token": "t"}})
+
+    assert read(load_config(config_file)) == expected
+
+
+def test_unknown_nested_env_var_rejected(tmp_path, clean_env):
+    """A SECTION__FIELD variable for a setting that does not exist aborts loading."""
+    clean_env.setenv("MONITORING__GRACE_PERIOD", "60")
+    config_file = _write_config(tmp_path, {"home_assistant": {"url": "http://h", "token": "t"}})
+
+    with pytest.raises(ConfigurationError, match="grace_period"):
+        load_config(config_file)
+
+
 def test_config_yaml_wins_over_nested_env_var(tmp_path, clean_env):
     """A key set in config.yaml is not overridden by its SECTION__FIELD variable."""
     clean_env.setenv("LOGGING__LEVEL", "DEBUG")

@@ -496,12 +496,17 @@ Retry delays increase exponentially:
 
 ## Environment Variables
 
-HA Boss reads the environment in exactly two ways:
+HA Boss has two supported routes for configuration from the environment:
 
 1. **`${VAR}` placeholders** in config.yaml (e.g. `token: "${HA_TOKEN}"`), substituted when the file is loaded.
-2. **`SECTION__FIELD` variables** (the **nested delimiter** pattern below) and the top-level `MODE`. These fill in settings that config.yaml does not set; **a key set in config.yaml wins** over its variable.
+2. **`SECTION__FIELD` variables** (the **nested delimiter** pattern below, any depth, e.g. `MONITORING__AUTO_DISCOVERY__ENABLED`) and the top-level `MODE`. These fill in settings that config.yaml does not set; **a key set in config.yaml wins** over its variable. List settings take JSON, e.g. `MONITORING__EXCLUDE='["sensor.time*"]'`.
 
 Bare field names are **not** read: `PATH`, `LEVEL`, `TIMEOUT_SECONDS` or `RETENTION_DAYS` in the environment do not change `database.path`, `logging.level`, `rest.timeout_seconds` or `database.retention_days`. Use `DATABASE__PATH`, `LOGGING__LEVEL`, and so on.
+
+Caveats:
+- Variables are also read from a `.env` file in the working directory.
+- A variable named after a whole section (`DATABASE`, `LOGGING`, `MONITORING`, ...) is parsed as JSON for that section, e.g. `DATABASE='{"retention_days": 5}'`. Don't set these by accident.
+- A `SECTION__FIELD` variable naming a setting that does not exist (a typo such as `MONITORING__GRACE_PERIOD`) stops HA Boss from starting with an "Extra inputs are not permitted" error, as an unknown key in config.yaml does.
 
 ### Nested Field Naming
 
