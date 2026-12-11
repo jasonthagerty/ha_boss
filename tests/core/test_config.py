@@ -1,12 +1,21 @@
 """Tests for configuration management."""
 
 import os
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 import yaml
 
-from ha_boss.core.config import Config, MonitoringConfig, load_config
+from ha_boss.core.config import (
+    Config,
+    DatabaseConfig,
+    HomeAssistantConfig,
+    LoggingConfig,
+    MonitoringConfig,
+    RESTConfig,
+    load_config,
+)
 from ha_boss.core.exceptions import ConfigurationError
 
 
@@ -480,3 +489,210 @@ def test_unknown_ok_domains_are_lowercased() -> None:
     cfg = MonitoringConfig(unknown_ok_domains=["Button", " Scene "])
     assert cfg.unknown_ok_domains == ["button", "scene"]
     assert cfg.is_unknown_expected("button.restart")
+
+
+# --- Environment variables -------------------------------------------------------
+# Only two routes read the environment: ${VAR} placeholders in config.yaml and
+# Config's SECTION__FIELD names (plus top-level MODE). Sections must not read bare
+# variables named after their fields (PATH -> database.path, LEVEL -> logging.level).
+
+# Bare names that match section fields; several are set on every shell or container.
+BARE_ENV = {
+    "PATH": "/usr/local/bin:/usr/bin",
+    "RETENTION_DAYS": "3",
+    "TIMEOUT_SECONDS": "5",
+    "LEVEL": "ERROR",
+    "FORMAT": "json",
+    "FILE": "/tmp/leaked.log",
+    "GRACE_PERIOD_SECONDS": "9",
+    "ENABLED": "true",
+    "URL": "http://leaked:8123",
+    "TOKEN": "leaked",
+    "INTERVAL_SECONDS": "31",
+    "MAX_RECONNECT_DELAY_SECONDS": "6",
+    "ON_ISSUE_DETECTED": "false",
+}
+
+
+def _write_config(tmp_path, data):
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(yaml.dump(data))
+    return config_file
+
+
+@pytest.fixture
+def clean_env(tmp_path, monkeypatch):
+    """Run from an empty dir (no stray .env) with no HA Boss env vars set."""
+    monkeypatch.chdir(tmp_path)
+    for var in list(os.environ):
+        if "__" in var or var in {"MODE", "HA_URL", "HA_TOKEN"}:
+            monkeypatch.delenv(var)
+    return monkeypatch
+
+
+@pytest.mark.parametrize(
+    "sections",
+    [{}, {"database": {}, "logging": {}, "rest": {}, "monitoring": {}, "heartbeat": {}}],
+    ids=["sections_omitted", "sections_empty"],
+)
+def test_bare_env_vars_do_not_leak_into_sections(tmp_path, clean_env, sections):
+    """Regression: $PATH used to become database.path, LEVEL logging.level, etc."""
+    for var, value in BARE_ENV.items():
+        clean_env.setenv(var, value)
+    config_file = _write_config(
+        tmp_path, {"home_assistant": {"url": "http://ha:8123", "token": "tok"}, **sections}
+    )
+
+    config = load_config(config_file)
+
+    assert config.database.path == Path("/data/ha_boss.db")
+    assert config.database.retention_days == 30
+    assert config.rest.timeout_seconds == 10
+    assert config.logging.level == "INFO"
+    assert config.logging.format == "text"
+    assert config.logging.file == Path("/data/ha_boss.log")
+    assert config.monitoring.grace_period_seconds == 300
+    assert config.monitoring.auto_discovery.enabled is True
+    assert config.monitoring.action_verification.enabled is False
+    assert config.heartbeat.enabled is False
+    assert config.heartbeat.interval_seconds == 300
+    assert config.websocket.max_reconnect_delay_seconds == 300
+    assert config.notifications.on_issue_detected is True
+    assert [(i.url, i.token) for i in config.home_assistant.instances] == [
+        ("http://ha:8123", "tok")
+    ]
+
+
+def test_sections_constructed_directly_ignore_env(monkeypatch):
+    """A section built on its own (e.g. as a default) reads no env vars at all."""
+    for var, value in BARE_ENV.items():
+        monkeypatch.setenv(var, value)
+
+    assert DatabaseConfig().path == Path("/data/ha_boss.db")
+    assert DatabaseConfig().retention_days == 30
+    assert RESTConfig().timeout_seconds == 10
+    assert LoggingConfig().level == "INFO"
+    assert HomeAssistantConfig().instances == []
+
+
+def test_ha_url_and_token_placeholders(tmp_path, clean_env):
+    """HA_URL / HA_TOKEN reach the config through ${...} placeholders (the template)."""
+    clean_env.setenv("HA_URL", "http://ha.lan:8123")
+    clean_env.setenv("HA_TOKEN", "env_token")
+    config_file = _write_config(
+        tmp_path, {"home_assistant": {"url": "${HA_URL}", "token": "${HA_TOKEN}"}}
+    )
+
+    instance = load_config(config_file).home_assistant.instances[0]
+
+    assert (instance.url, instance.token) == ("http://ha.lan:8123", "env_token")
+
+
+def test_home_assistant_nested_env_vars(tmp_path, clean_env):
+    """HOME_ASSISTANT__URL / __TOKEN supply the connection when config.yaml omits it."""
+    clean_env.setenv("HOME_ASSISTANT__URL", "http://nested:8123")
+    clean_env.setenv("HOME_ASSISTANT__TOKEN", "nested_token")
+    config_file = _write_config(tmp_path, {"mode": "production"})
+
+    instance = load_config(config_file).home_assistant.instances[0]
+
+    assert (instance.url, instance.token) == ("http://nested:8123", "nested_token")
+
+
+def test_mode_env_var(tmp_path, clean_env):
+    """MODE sets the top-level mode when config.yaml does not."""
+    clean_env.setenv("MODE", "dry_run")
+    config_file = _write_config(tmp_path, {"home_assistant": {"url": "http://h", "token": "t"}})
+
+    assert load_config(config_file).mode == "dry_run"
+
+
+SIBLING_KEYS = {
+    "monitoring": {"exclude": []},
+    "notifications": {"mobile_push_services": []},
+    "logging": {"level": "WARNING", "format": "text"},
+    "database": {"retention_days": 9, "path": "/data/y.db"},
+    "websocket": {"event_staleness_seconds": 900, "max_reconnect_delay_seconds": 300},
+    "rest": {"retry_attempts": 3, "timeout_seconds": 10},
+}
+
+
+# Every SECTION__FIELD variable in the docs/wiki/Configuration.md reference table.
+@pytest.mark.parametrize(
+    "var,value,section,field,expected",
+    [
+        ("MONITORING__GRACE_PERIOD_SECONDS", "77", "monitoring", "grace_period_seconds", 77),
+        ("MONITORING__STALE_THRESHOLD_SECONDS", "78", "monitoring", "stale_threshold_seconds", 78),
+        (
+            "MONITORING__SNAPSHOT_INTERVAL_SECONDS",
+            "79",
+            "monitoring",
+            "snapshot_interval_seconds",
+            79,
+        ),
+        (
+            "NOTIFICATIONS__ON_ISSUE_DETECTED",
+            "false",
+            "notifications",
+            "on_issue_detected",
+            False,
+        ),
+        ("LOGGING__LEVEL", "DEBUG", "logging", "level", "DEBUG"),
+        ("LOGGING__FORMAT", "json", "logging", "format", "json"),
+        ("LOGGING__FILE", "/data/x.log", "logging", "file", Path("/data/x.log")),
+        ("LOGGING__MAX_SIZE_MB", "11", "logging", "max_size_mb", 11),
+        ("LOGGING__BACKUP_COUNT", "6", "logging", "backup_count", 6),
+        ("DATABASE__PATH", "/data/x.db", "database", "path", Path("/data/x.db")),
+        ("DATABASE__RETENTION_DAYS", "7", "database", "retention_days", 7),
+        (
+            "WEBSOCKET__MAX_RECONNECT_DELAY_SECONDS",
+            "60",
+            "websocket",
+            "max_reconnect_delay_seconds",
+            60,
+        ),
+        (
+            "WEBSOCKET__RECONNECT_NOTIFY_AFTER_SECONDS",
+            "600",
+            "websocket",
+            "reconnect_notify_after_seconds",
+            600,
+        ),
+        ("WEBSOCKET__EVENT_STALENESS_SECONDS", "0", "websocket", "event_staleness_seconds", 0),
+        (
+            "WEBSOCKET__STALENESS_PROBE_TIMEOUT_SECONDS",
+            "5",
+            "websocket",
+            "staleness_probe_timeout_seconds",
+            5,
+        ),
+        ("REST__TIMEOUT_SECONDS", "42", "rest", "timeout_seconds", 42),
+        ("REST__RETRY_ATTEMPTS", "1", "rest", "retry_attempts", 1),
+        ("REST__RETRY_BASE_DELAY_SECONDS", "2.5", "rest", "retry_base_delay_seconds", 2.5),
+    ],
+)
+@pytest.mark.parametrize("section_in_yaml", [False, True], ids=["no_section", "other_keys_set"])
+def test_documented_nested_env_vars(
+    tmp_path, clean_env, var, value, section, field, expected, section_in_yaml
+):
+    """SECTION__FIELD sets a setting config.yaml leaves out, alongside the section's YAML keys."""
+    clean_env.setenv(var, value)
+    data: dict = {"home_assistant": {"url": "http://h", "token": "t"}}
+    if section_in_yaml:
+        # Other keys of the same section in YAML: the env value must merge into them.
+        data[section] = {k: v for k, v in SIBLING_KEYS[section].items() if k != field}
+
+    config = load_config(_write_config(tmp_path, data))
+
+    assert getattr(getattr(config, section), field) == expected
+
+
+def test_config_yaml_wins_over_nested_env_var(tmp_path, clean_env):
+    """A key set in config.yaml is not overridden by its SECTION__FIELD variable."""
+    clean_env.setenv("LOGGING__LEVEL", "DEBUG")
+    config_file = _write_config(
+        tmp_path,
+        {"home_assistant": {"url": "http://h", "token": "t"}, "logging": {"level": "INFO"}},
+    )
+
+    assert load_config(config_file).logging.level == "INFO"
