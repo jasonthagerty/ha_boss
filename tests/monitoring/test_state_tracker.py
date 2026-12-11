@@ -1,5 +1,6 @@
 """Tests for state_tracker module."""
 
+import asyncio
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -499,6 +500,29 @@ class TestRefreshMonitoredSet:
         callback.assert_awaited_once()
         assert callback.await_args.args[0].entity_id == "sensor.new"
         assert callback.await_args.args[1] is None
+
+    @pytest.mark.asyncio
+    async def test_live_event_racing_the_add_is_not_overwritten(
+        self, mock_database: Database
+    ) -> None:
+        """A live event that lands between the absence check and the insert wins."""
+        tracker = self._tracker(mock_database, {"sensor.new"})
+        await tracker._lock.acquire()
+        # Both queue on the lock: the refresh (eviction step) first, then the event
+        refresh = asyncio.create_task(
+            tracker.refresh_monitored_set([self._rest("sensor.new", "unavailable")])
+        )
+        live = asyncio.create_task(
+            tracker.update_state(
+                {"entity_id": "sensor.new", "new_state": self._rest("sensor.new", "on")}
+            )
+        )
+        await asyncio.sleep(0)
+        tracker._lock.release()
+        await asyncio.gather(refresh, live)
+
+        cached = await tracker.get_state("sensor.new")
+        assert cached is not None and cached.state == "on"
 
     @pytest.mark.asyncio
     async def test_keeps_cached_state_over_older_snapshot(self, mock_database: Database) -> None:

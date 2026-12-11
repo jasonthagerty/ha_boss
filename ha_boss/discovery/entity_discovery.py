@@ -365,16 +365,12 @@ class EntityDiscoveryService:
         # Drop relationships of automations that are gone (or now skipped as disabled).
         # Each remaining automation replaces its own rows in _process_automation, so
         # one whose config fetch fails keeps its previous relationships.
-        async with self.database.async_session() as session:
-            await session.execute(
-                delete(AutomationEntity).where(
-                    AutomationEntity.instance_id == self.ha_client.instance_id,
-                    AutomationEntity.automation_id.not_in(
-                        [a.get("entity_id", "") for a in automations]
-                    ),
-                )
-            )
-            await session.commit()
+        await self._prune_relationships(
+            AutomationEntity,
+            AutomationEntity.automation_id,
+            [a.get("entity_id", "") for a in automations],
+            "automations",
+        )
 
         # Process each automation
         for auto_state in automations:
@@ -622,20 +618,55 @@ class EntityDiscoveryService:
 
         # Drop relationships of scripts that are gone; each remaining script replaces
         # its own rows in _process_script (keeping them if its config fetch fails).
-        async with self.database.async_session() as session:
-            await session.execute(
-                delete(ScriptEntity).where(
-                    ScriptEntity.instance_id == self.ha_client.instance_id,
-                    ScriptEntity.script_id.not_in([s.get("entity_id", "") for s in scripts]),
-                )
-            )
-            await session.commit()
+        await self._prune_relationships(
+            ScriptEntity,
+            ScriptEntity.script_id,
+            [s.get("entity_id", "") for s in scripts],
+            "scripts",
+        )
 
         # Process each script
         for script_state in scripts:
             await self._process_script(script_state, object_id_map)
 
         return len(scripts)
+
+    async def _prune_relationships(
+        self,
+        table: type[AutomationEntity] | type[ScriptEntity],
+        item_column: Any,
+        item_ids: list[str],
+        kind: str,
+    ) -> None:
+        """Delete this instance's relationship rows for items not in ``item_ids``.
+
+        An empty ``item_ids`` while rows exist is treated as a glitch (a partial or
+        empty state list) rather than every item having been deleted: pruning would
+        evict all their entities and dismiss their alerts. The rows are kept, with a
+        warning.
+
+        Args:
+            table: Relationship table (AutomationEntity or ScriptEntity)
+            item_column: Its automation/script id column
+            item_ids: Entity IDs of the automations/scripts HA reported
+            kind: "automations" or "scripts", for the log
+        """
+        instance_id = self.ha_client.instance_id
+        async with self.database.async_session() as session:
+            if not item_ids:
+                result = await session.execute(
+                    select(table.id).where(table.instance_id == instance_id).limit(1)
+                )
+                if result.first() is not None:
+                    logger.warning(
+                        f"Home Assistant reported no {kind}; keeping the entities discovered "
+                        f"from {kind} before (an empty list is more likely a glitch)"
+                    )
+                return
+            await session.execute(
+                delete(table).where(table.instance_id == instance_id, item_column.not_in(item_ids))
+            )
+            await session.commit()
 
     async def _process_script(
         self, script_state: dict[str, Any], object_id_map: dict[str, str] | None = None

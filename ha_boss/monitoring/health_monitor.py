@@ -293,10 +293,12 @@ class HealthMonitor:
             # Grace period elapsed - report if not already reported
             if entity_id not in self._reported_issues:
                 await self._report_issue(entity_state, issue_type, first_detected)
-                # A discovery refresh may have evicted the entity while the alert went
-                # out (forget_entities dropped this episode; the service dismisses the
-                # alert), and maybe re-added it as a new episode. Only mark this
-                # episode reported if it is still the one tracked, and still monitored.
+                # Invariant: an entity is in _reported_issues only while its reported
+                # episode is still tracked and the entity still monitored. _report_issue
+                # awaits, and a discovery refresh may evict the entity meanwhile
+                # (forget_entities drops the episode; the service dismisses the alert
+                # after sending, see HABossService._on_health_issue) and maybe re-add it
+                # as a new episode (different first_detected). So re-check both here.
                 tracked = self._issue_tracker.get(entity_id)
                 if (
                     tracked is not None

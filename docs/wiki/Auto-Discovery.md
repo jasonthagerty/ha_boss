@@ -159,6 +159,10 @@ refresh) succeeds, and the notification is dismissed then. If discovery
 is still failing 15 minutes after startup, the [heartbeat](Configuration) is withheld so
 Home Assistant's dead-man's-switch automation reports HA Boss as down.
 
+The notification and heartbeat withholding apply to this initial discovery only. If a
+later (periodic or reload-triggered) refresh fails, HA Boss keeps monitoring the last
+successfully discovered set and tries again at the next refresh.
+
 A refresh is deferred (logged as a warning; it changes nothing and isn't recorded as a
 failed refresh) while Home Assistant reports it is not yet `RUNNING`: during a restart its entity list is incomplete, and entities missing
 from it would otherwise be dropped from monitoring.
@@ -187,6 +191,11 @@ Every successful refresh is applied to monitoring right away:
   stay monitored instead of being dropped; the next successful fetch updates them. This
   also applies when the fetch fails every time (e.g. an automation the config API can't
   serve): its last-known entities stay monitored until it is deleted or disabled.
+- **An empty automation or script list is treated as a glitch.** If Home Assistant reports
+  no automations (or no scripts) while some were discovered before, their entities are
+  kept and a warning is logged (this survives restarts: the relationships are stored).
+  So deleting your *last* automation (or script) keeps its entities monitored until any
+  automation (or script) exists again; use `monitoring.exclude` to drop them sooner.
 
 ## Use Cases
 

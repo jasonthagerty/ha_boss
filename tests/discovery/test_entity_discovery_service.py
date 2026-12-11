@@ -300,6 +300,12 @@ async def _related(db, table, instance_id: str = "default") -> set[str]:
         return {row[0] for row in result.all()}
 
 
+OTHER_AUTOMATION_STATE = {
+    "entity_id": "automation.other",
+    "state": "on",
+    "attributes": {"id": "other"},
+}
+
 MODERN_AUTOMATION_ENTITIES = {
     "media_player.family_room_appletv",
     "sensor.sync_box_hdmi4_status",
@@ -320,7 +326,7 @@ async def test_failed_automation_fetch_keeps_previous_relationships(
         await service._fetch_and_process_automations()
 
         ha_client.get_automation_config = AsyncMock(side_effect=TimeoutError("slow HA"))
-        await service._fetch_and_process_automations()
+        assert await service._fetch_and_process_automations() == 1  # still counted
 
         assert await _related(db, AutomationEntity) == MODERN_AUTOMATION_ENTITIES
     finally:
@@ -348,7 +354,9 @@ async def test_automation_relationships_follow_config_and_removal(
         await service._fetch_and_process_automations()
         assert await _related(db, AutomationEntity) == {"light.family_room"}
 
-        ha_client.get_states = AsyncMock(return_value=[])  # automation deleted
+        # Automation deleted (another one remains)
+        ha_client.get_states = AsyncMock(return_value=[OTHER_AUTOMATION_STATE])
+        ha_client.get_automation_config = AsyncMock(return_value={"triggers": []})
         await service._fetch_and_process_automations()
         assert await _related(db, AutomationEntity) == set()
     finally:
@@ -372,10 +380,14 @@ async def test_failed_script_fetch_keeps_previous_relationships(
         await service._fetch_and_process_scripts()
 
         ha_client.get_script_config = AsyncMock(side_effect=TimeoutError("slow HA"))
-        await service._fetch_and_process_scripts()
+        assert await service._fetch_and_process_scripts() == 1  # still counted
         assert await _related(db, ScriptEntity) == {"vacuum.roo"}
 
-        ha_client.get_states = AsyncMock(return_value=[])  # script deleted
+        # Script deleted (another one remains)
+        ha_client.get_states = AsyncMock(
+            return_value=[{"entity_id": "script.other", "state": "off", "attributes": {}}]
+        )
+        ha_client.get_script_config = AsyncMock(return_value={"sequence": []})
         await service._fetch_and_process_scripts()
         assert await _related(db, ScriptEntity) == set()
     finally:
@@ -442,5 +454,52 @@ async def test_instances_keep_separate_relationships(tmp_path, config, ha_client
         assert first.get_monitored_entities() == MODERN_AUTOMATION_ENTITIES
         assert second.get_monitored_entities() == {"light.upstairs"}
         assert await _related(db, AutomationEntity, "upstairs") == {"light.upstairs"}
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_empty_automation_and_script_lists_keep_relationships(
+    tmp_path, config, ha_client, caplog
+) -> None:
+    """HA reporting NO automations/scripts is treated as a glitch, not a mass deletion."""
+    db = await init_database(tmp_path / "test.db")
+    try:
+        script = {"entity_id": "script.vacuum", "state": "off", "attributes": {}}
+        ha_client.get_states = AsyncMock(return_value=[AUTOMATION_STATE, script])
+        ha_client.get_automation_config = AsyncMock(return_value=MODERN_AUTOMATION_CONFIG)
+        ha_client.get_script_config = AsyncMock(
+            return_value={
+                "sequence": [{"action": "vacuum.start", "target": {"entity_id": "vacuum.roo"}}]
+            }
+        )
+        service = EntityDiscoveryService(ha_client, db, config)
+        await service.discover_and_refresh(trigger_type="startup")
+        before = service.get_monitored_entities()
+
+        ha_client.get_states = AsyncMock(return_value=[])
+        with caplog.at_level("WARNING"):
+            await service.discover_and_refresh(trigger_type="periodic")
+
+        assert await _related(db, AutomationEntity) == MODERN_AUTOMATION_ENTITIES
+        assert await _related(db, ScriptEntity) == {"vacuum.roo"}
+        assert service.get_monitored_entities() == before
+        assert "reported no automations" in caplog.text
+        assert "reported no scripts" in caplog.text
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_no_warning_when_there_never_were_scripts(
+    tmp_path, config, ha_client, caplog
+) -> None:
+    db = await init_database(tmp_path / "test.db")
+    try:
+        service = EntityDiscoveryService(ha_client, db, config)
+        with caplog.at_level("WARNING"):
+            await service.discover_and_refresh(trigger_type="periodic")
+
+        assert "reported no" not in caplog.text
     finally:
         await db.close()

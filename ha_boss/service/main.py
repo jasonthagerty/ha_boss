@@ -1189,8 +1189,10 @@ class HABossService:
         if escalation_manager and issue.issue_type in ("unavailable", "unknown", "stale"):
             try:
                 await escalation_manager.notify_issue_detected(issue)
-                # A discovery refresh may have evicted the entity while this alert was
-                # going out; its eviction-time dismissal missed the alert, so clear it.
+                # Invariant: no alert stays up for an entity HA Boss no longer monitors.
+                # Eviction dismisses alerts already marked reported, but this one was
+                # still being sent (not yet marked; HealthMonitor won't mark it), so the
+                # eviction missed it: clear it here.
                 state_tracker = self.state_trackers.get(instance_id)
                 if (
                     self.config.notifications.on_issue_detected
