@@ -12,13 +12,18 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from ha_boss.core.config import Config, load_config
+from ha_boss.core.config import Config, RemovedKeysMixin, load_config
 
 CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"
 EXAMPLES = sorted([*CONFIG_DIR.glob("config*.yaml"), CONFIG_DIR / "config.yaml.example"])
 
 # Removed settings that existing deployments may still carry; load_config tolerates them.
-DEPRECATED_KEYS = {"monitoring.out_of_scope_audit"}
+# Only the deployment-local config.yaml may carry them; shipped examples must not.
+DEPRECATED_KEYS = {
+    f"{model.CONFIG_PATH.replace('[]', '')}.{key}"
+    for model in RemovedKeysMixin.__subclasses__()
+    for key in model.REMOVED_KEYS
+}
 
 
 def _model_in(annotation: Any) -> type[BaseModel] | None:
@@ -82,7 +87,8 @@ def test_example_has_no_unknown_keys(path: Path) -> None:
     import yaml
 
     data = yaml.safe_load(path.read_text()) or {}
-    unknown = [k for k in _unknown_keys(data, Config) if k not in DEPRECATED_KEYS]
+    allowed = DEPRECATED_KEYS if path.name == "config.yaml" else set()
+    unknown = [k for k in _unknown_keys(data, Config) if k not in allowed]
     assert unknown == []
 
 

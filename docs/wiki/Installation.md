@@ -503,7 +503,6 @@ monitoring:
 ```yaml
 notifications:
   on_issue_detected: true     # Notify when an entity goes unavailable/unknown/stale
-  ha_service: "persistent_notification.create"
 ```
 
 **Logging Configuration**:
@@ -520,7 +519,6 @@ logging:
 ```yaml
 database:
   path: "/data/ha_boss.db"
-  echo: false              # Log SQL queries (debug only)
   retention_days: 30       # Auto-purge old records
 ```
 
@@ -618,7 +616,6 @@ logging:
   format: "text"                 # Human-readable
 
 database:
-  echo: true                     # Log SQL queries
   retention_days: 7              # Short retention
 
 mode: "testing"

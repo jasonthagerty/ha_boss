@@ -10,19 +10,16 @@ home_assistant:
     - instance_id: "home"
       url: "http://homeassistant.local:8123"
       token: "${HA_HOME_TOKEN}"
-      bridge_enabled: true  # Try to use HA Boss Bridge if available
 
     # Vacation cabin instance
     - instance_id: "cabin"
       url: "https://cabin.duckdns.org"
       token: "${HA_CABIN_TOKEN}"
-      bridge_enabled: true
 
     # Parent's house instance
     - instance_id: "parents"
       url: "http://192.168.1.100:8123"
       token: "${HA_PARENTS_TOKEN}"
-      bridge_enabled: false  # No bridge installed here
 
 monitoring:
   # Auto-Discovery: Automatically discover entities from enabled automations/scenes/scripts
@@ -58,7 +55,7 @@ monitoring:
   snapshot_interval_seconds: 300
 
 notifications:
-  ha_service: "persistent_notification.create"
+  on_issue_detected: true
 
 mode: "production"
 
@@ -71,13 +68,10 @@ logging:
 
 database:
   path: "/data/ha_boss.db"
-  echo: false
   retention_days: 30
 
 websocket:
-  reconnect_delay_seconds: 5
-  heartbeat_interval_seconds: 30
-  timeout_seconds: 10
+  max_reconnect_delay_seconds: 300
 
 rest:
   timeout_seconds: 10

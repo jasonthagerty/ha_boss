@@ -30,7 +30,7 @@ monitoring:
   snapshot_interval_seconds: 180  # 3 minutes
 
 notifications:
-  ha_service: "persistent_notification.create"
+  on_issue_detected: true
 
 logging:
   level: "INFO"
@@ -41,13 +41,10 @@ logging:
 
 database:
   path: "/data/ha_boss.db"
-  echo: false
   retention_days: 90        # Keep 3 months of history
 
 websocket:
-  reconnect_delay_seconds: 5
-  heartbeat_interval_seconds: 30
-  timeout_seconds: 10
+  max_reconnect_delay_seconds: 300
 
 rest:
   timeout_seconds: 10
