@@ -359,30 +359,49 @@ class StateTracker:
                 del self._cache[entity_id]
                 logger.info(f"Entity {entity_id} removed from cache")
 
-    async def refresh_monitored_set(self) -> None:
-        """Refresh monitored entity set after discovery refresh.
+    async def refresh_monitored_set(self, states: list[dict[str, Any]]) -> set[str]:
+        """Reconcile the cache with the discovery service's current monitored set.
 
-        Called after EntityDiscoveryService completes a refresh to remove entities
-        that are no longer in the monitored set.
+        Called after every successful discovery refresh. Entities that left the
+        monitored set are evicted. Entities that joined it are cached from
+        ``states`` through :meth:`update_state`, so the on_state_updated callback
+        runs the normal health check and an entity that is already unavailable or
+        unknown is detected (after its grace period). Entities already cached are
+        left alone: their cached state came from a live event and may be newer
+        than the snapshot.
+
+        Args:
+            states: HA state snapshot (REST format) taken by the discovery refresh
+
+        Returns:
+            Entity IDs evicted from the cache
         """
         if not self.entity_discovery:
-            return
+            return set()
+
+        monitored = self.entity_discovery.get_monitored_entities()
 
         async with self._lock:
-            # Get current monitored set from discovery service
-            monitored = self.entity_discovery.get_monitored_entities()
-
-            # Remove entities no longer in monitored set
-            to_remove = [eid for eid in self._cache if eid not in monitored]
-
-            for entity_id in to_remove:
+            evicted = {eid for eid in self._cache if eid not in monitored}
+            for entity_id in evicted:
                 del self._cache[entity_id]
                 logger.debug(f"Removed {entity_id} from cache (no longer monitored)")
 
-            if to_remove:
-                logger.info(
-                    f"Refreshed monitored set: removed {len(to_remove)} entities from cache"
-                )
+        added = 0
+        for state_data in states:
+            new_id = state_data.get("entity_id")
+            if new_id not in monitored or new_id in self._cache:
+                continue
+            try:
+                await self.update_state({"entity_id": new_id, "new_state": state_data})
+            except Exception as e:
+                logger.error(f"Failed to add newly monitored entity {new_id}: {e}")
+                continue
+            added += 1
+
+        if evicted or added:
+            logger.info(f"Reconciled monitored set: {added} entities added, {len(evicted)} removed")
+        return evicted
 
 
 async def create_state_tracker(

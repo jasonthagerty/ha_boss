@@ -2046,7 +2046,7 @@ docker-compose logs haboss | grep "sensor.temp_bedroom"
 # - Entity outside the monitored set? With auto-discovery on (the default), the
 #   entities referenced by an automation/scene/script are monitored, plus any
 #   matching monitoring.include (new matches are picked up on the next discovery
-#   refresh; ones that stop matching are dropped on restart). With it off, all
+#   refresh; ones that stop matching are dropped then too). With it off, all
 #   entities are monitored and a non-empty monitoring.include limits that to
 #   matching entities. Either way, monitoring.exclude removes matches.
 # - Entity matches monitoring.unavailable_ok? Then unavailable/unknown aren't alerted.

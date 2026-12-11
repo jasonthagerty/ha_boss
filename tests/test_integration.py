@@ -44,6 +44,10 @@ def integration_config() -> Config:
 @pytest.mark.asyncio
 async def test_service_full_startup_and_shutdown(integration_config: Config) -> None:
     """Test complete service lifecycle: startup -> running -> shutdown."""
+    # Discovery off: every entity is tracked. (With discovery on, a failed startup
+    # discovery now monitors nothing until a retry succeeds.)
+    integration_config.monitoring.auto_discovery.enabled = False
+
     # Mock external dependencies
     with (
         patch("ha_boss.service.main.Database") as mock_db_class,

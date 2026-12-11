@@ -32,6 +32,11 @@ logger = logging.getLogger(__name__)
 
 _ONE_DAY = 86400.0
 
+# Retry backoff for an entity discovery that failed at startup: first retry after
+# 30s, doubling up to 5 minutes (or the refresh interval, if shorter).
+_DISCOVERY_RETRY_INITIAL_SECONDS = 30.0
+_DISCOVERY_RETRY_MAX_SECONDS = 300.0
+
 
 class ServiceState:
     """Service lifecycle states."""
@@ -77,6 +82,10 @@ class HABossService:
         self.escalation_managers: dict[str, NotificationEscalator] = {}
         self.action_verifiers: dict[str, ActionVerifier] = {}
         self.deep_selftests: dict[str, DeepSelfTest] = {}
+
+        # Instances whose startup entity discovery failed; they monitor nothing until
+        # a retry (started with the background tasks) succeeds.
+        self._discovery_retry_pending: set[str] = set()
 
         # Background tasks
         self._tasks: list[asyncio.Task[None]] = []
@@ -197,18 +206,21 @@ class HABossService:
 
         # 4. Entity discovery from automations/scenes/scripts
         if self.config.monitoring.auto_discovery.enabled:
+            from ha_boss.discovery.entity_discovery import EntityDiscoveryService
+
+            logger.info(f"[{instance_id}] Initializing entity discovery...")
+
+            async def on_discovery_refreshed(states: list[dict[str, Any]]) -> None:
+                await self._on_discovery_refreshed(instance_id, states)
+
+            entity_discovery = EntityDiscoveryService(
+                ha_client=self.ha_clients[instance_id],
+                database=self.database,
+                config=self.config,
+                on_refreshed=on_discovery_refreshed,
+            )
+            self.entity_discoveries[instance_id] = entity_discovery
             try:
-                from ha_boss.discovery.entity_discovery import EntityDiscoveryService
-
-                logger.info(f"[{instance_id}] Initializing entity discovery...")
-                entity_discovery = EntityDiscoveryService(
-                    ha_client=self.ha_clients[instance_id],
-                    database=self.database,
-                    config=self.config,
-                )
-                self.entity_discoveries[instance_id] = entity_discovery
-
-                # Run initial discovery
                 stats = await entity_discovery.discover_and_refresh(
                     trigger_type="startup", trigger_source="service_init"
                 )
@@ -219,10 +231,15 @@ class HABossService:
                     f"{stats['entities_discovered']} entities"
                 )
             except Exception as e:
+                # Keep the (empty) discovery scope rather than running unfiltered:
+                # monitoring every HA entity would flood alerts. A background retry
+                # fills the tracker once discovery succeeds.
                 logger.warning(
-                    f"[{instance_id}] Entity discovery failed, continuing without it: {e}"
+                    f"[{instance_id}] Entity discovery failed at startup: {e}. "
+                    f"Monitoring NO entities until it succeeds; retrying in "
+                    f"{self._discovery_retry_delays()[0]:.0f}s"
                 )
-                self.entity_discoveries[instance_id] = None
+                self._discovery_retry_pending.add(instance_id)
         else:
             logger.info(f"[{instance_id}] Entity auto-discovery disabled in configuration")
             self.entity_discoveries[instance_id] = None
@@ -522,6 +539,12 @@ class HABossService:
             )
 
             entity_discovery = self.entity_discoveries.get(instance_id)
+            if entity_discovery and instance_id in self._discovery_retry_pending:
+                self._spawn(
+                    self._retry_initial_discovery(instance_id),
+                    f"initial_discovery_retry_{instance_id}",
+                )
+
             if entity_discovery and refresh_interval > 0:
                 self._spawn(
                     entity_discovery.start_periodic_refresh(refresh_interval),
@@ -600,6 +623,105 @@ class HABossService:
             run_once,
             run_first=True,
         )
+
+    def _discovery_retry_delays(self) -> tuple[float, float]:
+        """First delay and cap for retrying a failed startup entity discovery.
+
+        Returns:
+            (initial delay, maximum delay) in seconds. The cap is
+            ``_DISCOVERY_RETRY_MAX_SECONDS``, or the refresh interval when that is
+            shorter (and non-zero); retries happen even with periodic refresh off.
+        """
+        refresh_interval = self.config.monitoring.auto_discovery.refresh_interval_seconds
+        cap = _DISCOVERY_RETRY_MAX_SECONDS
+        if refresh_interval > 0:
+            cap = min(cap, float(refresh_interval))
+        return min(_DISCOVERY_RETRY_INITIAL_SECONDS, cap), cap
+
+    async def _retry_initial_discovery(self, instance_id: str) -> None:
+        """Retry a failed startup entity discovery with backoff until it succeeds.
+
+        Until then the instance monitors nothing. On success the discovery
+        service's on_refreshed callback reconciles the state tracker, which adds
+        the monitored entities and health-checks them.
+
+        Args:
+            instance_id: Home Assistant instance identifier
+        """
+        delay, cap = self._discovery_retry_delays()
+        while not self._shutdown_event.is_set():
+            try:
+                await asyncio.sleep(delay)
+            except asyncio.CancelledError:
+                return
+            if self._shutdown_event.is_set():
+                return
+
+            entity_discovery = self.entity_discoveries.get(instance_id)
+            if entity_discovery is None or instance_id not in self._discovery_retry_pending:
+                # Gone, or a periodic/reload-triggered refresh already succeeded
+                return
+
+            try:
+                stats = await entity_discovery.discover_and_refresh(
+                    trigger_type="startup", trigger_source="startup_retry"
+                )
+            except asyncio.CancelledError:
+                return
+            except Exception as e:
+                delay = min(delay * 2, cap)
+                logger.warning(
+                    f"[{instance_id}] Entity discovery retry failed: {e}. Still monitoring "
+                    f"NO entities; retrying in {delay:.0f}s"
+                )
+                continue
+
+            logger.info(
+                f"[{instance_id}] ✓ Entity discovery succeeded on retry: "
+                f"{stats['entities_discovered']} entities discovered; monitoring resumed"
+            )
+            return
+
+    async def _on_discovery_refreshed(self, instance_id: str, states: list[dict[str, Any]]) -> None:
+        """Apply a successful discovery refresh to the instance's tracker and monitor.
+
+        Newly monitored entities are added to the state tracker (and health-checked);
+        entities no longer monitored are evicted and their issue tracking dropped.
+        An evicted entity that had alerted gets its issue-detected notification
+        dismissed, without a recovery alert: once it is out of scope HA Boss can't
+        clear that alert when the entity recovers, so it would otherwise linger.
+
+        Args:
+            instance_id: Home Assistant instance identifier
+            states: HA state snapshot the refresh built its monitored set from
+        """
+        # Any successful refresh (retry, periodic or reload-triggered) ends the
+        # startup-failure retry loop.
+        self._discovery_retry_pending.discard(instance_id)
+
+        state_tracker = self.state_trackers.get(instance_id)
+        if state_tracker is None:
+            # The startup discovery runs before the tracker exists; the tracker is
+            # then built from a fresh snapshot, filtered by the new monitored set.
+            return
+
+        evicted = await state_tracker.refresh_monitored_set(states)
+        health_monitor = self.health_monitors.get(instance_id)
+        if not (evicted and health_monitor):
+            return
+
+        reported = health_monitor.forget_entities(evicted)
+        escalation_manager = self.escalation_managers.get(instance_id)
+        if not (escalation_manager and self.config.notifications.on_issue_detected):
+            return
+        for entity_id in reported:
+            try:
+                await escalation_manager.dismiss_issue_detected(entity_id)
+            except Exception as e:
+                logger.debug(
+                    f"[{instance_id}] Failed to clear issue-detected notification for "
+                    f"no-longer-monitored {entity_id}: {e}"
+                )
 
     async def _periodic_classifier_refresh(self, instance_id: str, interval: float) -> None:
         """Periodically re-classify entities so newly-added cloud integrations are detected.

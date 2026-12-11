@@ -179,12 +179,19 @@ class TestHABossServiceStart:
 
     @staticmethod
     async def _start_with_mocked_components(
-        service: HABossService, client: AsyncMock, spawned: list[str] | None = None
-    ) -> None:
+        service: HABossService,
+        client: AsyncMock,
+        spawned: list[str] | None = None,
+        discovery_error: Exception | None = None,
+    ) -> dict[str, Any]:
         """Start the service with every component mocked except the integration classifier.
 
         Background tasks are not run; when ``spawned`` is given, the name of each
-        coroutine handed to ``asyncio.create_task`` is appended to it.
+        coroutine handed to ``asyncio.create_task`` is appended to it. With
+        ``discovery_error``, the startup entity discovery raises it.
+
+        Returns:
+            The EntityDiscoveryService and StateTracker class mocks.
         """
         with (
             patch("ha_boss.service.main.Database") as mock_db_class,
@@ -193,7 +200,9 @@ class TestHABossServiceStart:
             patch(
                 "ha_boss.discovery.entity_discovery.EntityDiscoveryService"
             ) as mock_entity_discovery,
-            patch("ha_boss.service.main.StateTracker", return_value=AsyncMock()),
+            patch(
+                "ha_boss.service.main.StateTracker", return_value=AsyncMock()
+            ) as mock_tracker_cls,
             patch("ha_boss.service.main.HealthMonitor", return_value=AsyncMock()),
             patch("ha_boss.service.main.NotificationEscalator"),
             patch("ha_boss.service.main.NotificationManager"),
@@ -213,6 +222,8 @@ class TestHABossServiceStart:
                     "entities_discovered": 0,
                 }
             )
+            if discovery_error is not None:
+                mock_entity_disc.discover_and_refresh.side_effect = discovery_error
             mock_entity_disc._monitored_set = set()
             mock_entity_disc._auto_discovered_entities = set()
             mock_entity_discovery.return_value = mock_entity_disc
@@ -225,6 +236,8 @@ class TestHABossServiceStart:
 
             with patch("asyncio.create_task", side_effect=discard_task):
                 await service.start()
+
+            return {"entity_discovery_cls": mock_entity_discovery, "tracker_cls": mock_tracker_cls}
 
     @staticmethod
     def _client(registry: list[dict[str, Any]] | Exception) -> AsyncMock:
@@ -280,6 +293,47 @@ class TestHABossServiceStart:
         assert isinstance(classifier, IntegrationClassifier)
         assert classifier.integration_url_for("light.kitchen") is None
         assert classifier.is_cloud("light.kitchen") is False
+
+    @pytest.mark.asyncio
+    async def test_startup_discovery_failure_monitors_nothing_and_retries(
+        self, service: HABossService
+    ) -> None:
+        """A failed startup discovery keeps the (empty) scope instead of running unfiltered."""
+        spawned: list[str] = []
+        mocks = await self._start_with_mocked_components(
+            service, self._client([]), spawned, discovery_error=RuntimeError("HA busy")
+        )
+
+        assert service.state == ServiceState.RUNNING
+        entity_discovery = mocks["entity_discovery_cls"].return_value
+        # Kept (not None): the tracker stays scoped to its still-empty monitored set
+        assert service.entity_discoveries["default"] is entity_discovery
+        tracker_kwargs = mocks["tracker_cls"].call_args.kwargs
+        assert tracker_kwargs["entity_discovery"] is entity_discovery
+        assert "_retry_initial_discovery" in spawned
+        # Refreshes are wired back to the tracker for this instance
+        on_refreshed = mocks["entity_discovery_cls"].call_args.kwargs["on_refreshed"]
+        assert on_refreshed is not None
+
+    @pytest.mark.asyncio
+    async def test_startup_discovery_success_does_not_retry(self, service: HABossService) -> None:
+        spawned: list[str] = []
+        await self._start_with_mocked_components(service, self._client([]), spawned)
+
+        assert "_retry_initial_discovery" not in spawned
+        assert service._discovery_retry_pending == set()
+
+    @pytest.mark.asyncio
+    async def test_disabled_discovery_is_unchanged(self, service: HABossService) -> None:
+        """Discovery off: no discovery service, unfiltered tracker, no retry."""
+        service.config.monitoring.auto_discovery.enabled = False
+        spawned: list[str] = []
+        mocks = await self._start_with_mocked_components(service, self._client([]), spawned)
+
+        mocks["entity_discovery_cls"].assert_not_called()
+        assert service.entity_discoveries["default"] is None
+        assert mocks["tracker_cls"].call_args.kwargs["entity_discovery"] is None
+        assert "_retry_initial_discovery" not in spawned
 
     @pytest.mark.asyncio
     async def test_start_handles_connection_errors(self, service: HABossService) -> None:
@@ -952,3 +1006,281 @@ class TestSnapshotValidationKeepsCache:
         porch = await tracker.get_state("light.porch")
         assert freezer is not None and freezer.state == "-17"
         assert porch is not None and porch.state == "unavailable"
+
+
+class TestDiscoveryRetryBackoff:
+    """Retrying a failed startup discovery."""
+
+    @pytest.mark.parametrize(
+        ("refresh_interval", "expected"),
+        [(0, (30.0, 300.0)), (3600, (30.0, 300.0)), (60, (30.0, 60.0)), (10, (10.0, 10.0))],
+    )
+    def test_retry_delays(
+        self, service: HABossService, refresh_interval: int, expected: tuple[float, float]
+    ) -> None:
+        service.config.monitoring.auto_discovery.refresh_interval_seconds = refresh_interval
+        assert service._discovery_retry_delays() == expected
+
+    @pytest.mark.asyncio
+    async def test_backs_off_until_success_even_with_refresh_disabled(
+        self, service: HABossService
+    ) -> None:
+        service.config.monitoring.auto_discovery.refresh_interval_seconds = 0
+        discovery = MagicMock()
+        discovery.discover_and_refresh = AsyncMock(
+            side_effect=[RuntimeError("down")] * 5 + [{"entities_discovered": 3}]
+        )
+        service.entity_discoveries["default"] = discovery
+        service._discovery_retry_pending.add("default")
+        sleeps: list[float] = []
+
+        async def fake_sleep(delay: float) -> None:
+            sleeps.append(delay)
+
+        with patch("asyncio.sleep", new=fake_sleep):
+            await service._retry_initial_discovery("default")
+
+        assert sleeps == [30, 60, 120, 240, 300, 300]
+        assert discovery.discover_and_refresh.await_count == 6
+
+    @pytest.mark.asyncio
+    async def test_stops_when_another_refresh_already_succeeded(
+        self, service: HABossService
+    ) -> None:
+        discovery = MagicMock()
+        discovery.discover_and_refresh = AsyncMock()
+        service.entity_discoveries["default"] = discovery
+        # not pending: e.g. a reload-triggered refresh succeeded first
+
+        async def fake_sleep(_delay: float) -> None:
+            return None
+
+        with patch("asyncio.sleep", new=fake_sleep):
+            await service._retry_initial_discovery("default")
+
+        discovery.discover_and_refresh.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_cancelled_on_stop(self, service: HABossService) -> None:
+        discovery = MagicMock()
+        discovery.discover_and_refresh = AsyncMock(side_effect=RuntimeError("down"))
+        service.entity_discoveries["default"] = discovery
+        service._discovery_retry_pending.add("default")
+
+        task = asyncio.create_task(service._retry_initial_discovery("default"))
+        await asyncio.sleep(0)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+        assert task.done() and not task.cancelled()  # ended quietly
+        discovery.discover_and_refresh.assert_not_awaited()
+
+
+AUTOMATION_STATE = {
+    "entity_id": "automation.porch",
+    "state": "on",
+    "attributes": {"id": "porch", "friendly_name": "Porch"},
+}
+
+
+def _rest(entity_id: str, state: str) -> dict[str, Any]:
+    return {
+        "entity_id": entity_id,
+        "state": state,
+        "last_updated": datetime.now(UTC).isoformat(),
+        "attributes": {"friendly_name": entity_id},
+    }
+
+
+def _automation(*entity_ids: str) -> dict[str, Any]:
+    return {
+        "id": "porch",
+        "triggers": [{"trigger": "state", "entity_id": eid} for eid in entity_ids],
+        "actions": [],
+    }
+
+
+class TestDiscoveryRefreshReconcile:
+    """Discovery refreshes reach the tracker and health monitor (real components)."""
+
+    @pytest.fixture
+    async def wired(self, service: HABossService, tmp_path: Any) -> Any:
+        """Real discovery + tracker + health monitor on a temp DB, wired as in start()."""
+        from ha_boss.core.database import init_database
+        from ha_boss.discovery.entity_discovery import EntityDiscoveryService
+        from ha_boss.monitoring.health_monitor import HealthMonitor
+        from ha_boss.monitoring.state_tracker import StateTracker
+
+        db = await init_database(tmp_path / "test.db")
+        ha_client = MagicMock()
+        ha_client.instance_id = "default"
+        ha_client.get_entity_registry = AsyncMock(return_value=[])
+        ha_client.get_script_config = AsyncMock()
+
+        async def on_refreshed(states: list[dict[str, Any]]) -> None:
+            await service._on_discovery_refreshed("default", states)
+
+        discovery = EntityDiscoveryService(ha_client, db, service.config, on_refreshed=on_refreshed)
+
+        async def on_state_updated(new: EntityState, old: EntityState | None) -> None:
+            await service._on_state_updated("default", new, old)
+
+        tracker = StateTracker(
+            "default", db, entity_discovery=discovery, on_state_updated=on_state_updated
+        )
+        issues = AsyncMock()
+        monitor = HealthMonitor(
+            config=service.config, database=db, state_tracker=tracker, on_issue_detected=issues
+        )
+        escalator = AsyncMock()
+        service.entity_discoveries["default"] = discovery
+        service.state_trackers["default"] = tracker
+        service.health_monitors["default"] = monitor
+        service.escalation_managers["default"] = escalator
+        try:
+            yield {
+                "ha": ha_client,
+                "discovery": discovery,
+                "tracker": tracker,
+                "monitor": monitor,
+                "issues": issues,
+                "escalator": escalator,
+            }
+        finally:
+            await db.close()
+
+    @staticmethod
+    def _serve(ha: MagicMock, states: list[dict[str, Any]], *refs: str) -> None:
+        ha.get_states = AsyncMock(return_value=[AUTOMATION_STATE, *states])
+        ha.get_automation_config = AsyncMock(return_value=_automation(*refs))
+
+    @staticmethod
+    def _age_past_grace(monitor: Any, entity_id: str) -> None:
+        issue_type, _ = monitor._issue_tracker[entity_id]
+        monitor._issue_tracker[entity_id] = (issue_type, datetime(2000, 1, 1, tzinfo=UTC))
+
+    @pytest.mark.asyncio
+    async def test_newly_referenced_unavailable_entity_is_detected(self, wired: Any) -> None:
+        ha, tracker, monitor, issues = (
+            wired["ha"],
+            wired["tracker"],
+            wired["monitor"],
+            wired["issues"],
+        )
+        self._serve(ha, [_rest("light.porch", "on")], "light.porch")
+        await wired["discovery"].discover_and_refresh(trigger_type="startup")
+        await tracker.update_state(
+            {"entity_id": "light.porch", "new_state": _rest("light.porch", "on")}
+        )
+
+        # The automation now also references a sensor that is ALREADY unavailable:
+        # no state_changed event will ever arrive for it.
+        self._serve(
+            ha,
+            [_rest("light.porch", "on"), _rest("sensor.porch_motion", "unavailable")],
+            "light.porch",
+            "sensor.porch_motion",
+        )
+        await wired["discovery"].discover_and_refresh(trigger_type="event")
+
+        assert await tracker.is_entity_monitored("sensor.porch_motion")
+        # Grace started, nothing reported yet
+        assert "sensor.porch_motion" in monitor._issue_tracker
+        issues.assert_not_awaited()
+
+        self._age_past_grace(monitor, "sensor.porch_motion")
+        await monitor._check_all_entities()
+
+        issues.assert_awaited_once()
+        issue = issues.await_args.args[0]
+        assert (issue.entity_id, issue.issue_type) == ("sensor.porch_motion", "unavailable")
+
+    @pytest.mark.asyncio
+    async def test_evicted_entity_with_pending_grace_never_alerts(self, wired: Any) -> None:
+        ha, tracker, monitor, issues = (
+            wired["ha"],
+            wired["tracker"],
+            wired["monitor"],
+            wired["issues"],
+        )
+        states = [_rest("light.porch", "on"), _rest("sensor.old", "unavailable")]
+        self._serve(ha, states, "light.porch", "sensor.old")
+        await wired["discovery"].discover_and_refresh(trigger_type="startup")
+        for s in states:
+            await tracker.update_state({"entity_id": s["entity_id"], "new_state": s})
+        assert "sensor.old" in monitor._issue_tracker
+        self._age_past_grace(monitor, "sensor.old")  # would alert on the next check
+
+        # The automation no longer references sensor.old
+        self._serve(ha, states, "light.porch")
+        await wired["discovery"].discover_and_refresh(trigger_type="event")
+
+        assert not await tracker.is_entity_monitored("sensor.old")
+        assert "sensor.old" not in monitor._issue_tracker
+        await monitor._check_all_entities()
+        await tracker.update_state(
+            {"entity_id": "sensor.old", "new_state": _rest("sensor.old", "unavailable")}
+        )
+        issues.assert_not_awaited()
+        # It never alerted, so there is nothing to dismiss
+        wired["escalator"].dismiss_issue_detected.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_evicted_entity_that_alerted_has_its_alert_dismissed(self, wired: Any) -> None:
+        ha, tracker, monitor = wired["ha"], wired["tracker"], wired["monitor"]
+        states = [_rest("light.porch", "on"), _rest("sensor.old", "unavailable")]
+        self._serve(ha, states, "light.porch", "sensor.old")
+        await wired["discovery"].discover_and_refresh(trigger_type="startup")
+        for s in states:
+            await tracker.update_state({"entity_id": s["entity_id"], "new_state": s})
+        self._age_past_grace(monitor, "sensor.old")
+        await monitor._check_all_entities()
+        wired["issues"].assert_awaited_once()
+
+        self._serve(ha, states, "light.porch")
+        await wired["discovery"].discover_and_refresh(trigger_type="periodic")
+
+        assert "sensor.old" not in monitor._reported_issues
+        wired["escalator"].dismiss_issue_detected.assert_awaited_once_with("sensor.old")
+        # No recovery event: the entity didn't recover, it left scope
+        assert wired["issues"].await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_startup_failure_then_retry_populates_tracker(
+        self, service: HABossService, wired: Any
+    ) -> None:
+        ha, tracker, monitor = wired["ha"], wired["tracker"], wired["monitor"]
+        states = [_rest("light.porch", "on"), _rest("sensor.porch_motion", "unavailable")]
+        self._serve(ha, states, "light.porch", "sensor.porch_motion")
+        ha_up = False
+
+        async def get_states() -> list[dict[str, Any]]:
+            if not ha_up:
+                raise RuntimeError("HA still starting")
+            return [AUTOMATION_STATE, *states]
+
+        ha.get_states = AsyncMock(side_effect=get_states)
+
+        with pytest.raises(RuntimeError):
+            await wired["discovery"].discover_and_refresh(trigger_type="startup")
+        service._discovery_retry_pending.add("default")
+        # The startup snapshot is filtered by the (empty) monitored set
+        for s in states:
+            await tracker.update_state({"entity_id": s["entity_id"], "new_state": s})
+        assert await tracker.get_all_states() == {}
+
+        sleeps: list[float] = []
+
+        async def fake_sleep(delay: float) -> None:
+            nonlocal ha_up
+            sleeps.append(delay)
+            ha_up = len(sleeps) >= 2  # first retry fails, second succeeds
+
+        with patch("asyncio.sleep", new=fake_sleep):
+            await service._retry_initial_discovery("default")
+
+        assert sleeps == [30, 60]
+        assert set(await tracker.get_all_states()) == {"light.porch", "sensor.porch_motion"}
+        assert service._discovery_retry_pending == set()
+        # The already-unavailable entity entered the normal grace pipeline
+        assert "sensor.porch_motion" in monitor._issue_tracker

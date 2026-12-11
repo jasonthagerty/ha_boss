@@ -1102,3 +1102,35 @@ class TestSettlingPeriod:
         health_monitor.begin_settling_period(0)
         assert health_monitor._settle_until is None
         assert not health_monitor._is_settling(datetime.now(UTC))
+
+
+class TestForgetEntities:
+    """Dropping issue tracking for entities evicted from monitoring."""
+
+    def test_clears_grace_and_reported_state(self, health_monitor: HealthMonitor) -> None:
+        now = datetime.now(UTC)
+        health_monitor._issue_tracker = {
+            "sensor.pending": ("unavailable", now),
+            "sensor.reported": ("unknown", now),
+            "sensor.kept": ("unavailable", now),
+        }
+        health_monitor._reported_issues = {"sensor.reported", "sensor.kept"}
+
+        reported = health_monitor.forget_entities({"sensor.pending", "sensor.reported"})
+
+        assert reported == {"sensor.reported"}
+        assert set(health_monitor._issue_tracker) == {"sensor.kept"}
+        assert health_monitor._reported_issues == {"sensor.kept"}
+
+    @pytest.mark.asyncio
+    async def test_periodic_check_skips_entity_evicted_mid_cycle(
+        self, health_monitor: HealthMonitor, mock_state_tracker: StateTracker
+    ) -> None:
+        """An entity evicted after get_all_states() must not be re-tracked."""
+        state = EntityState("sensor.gone", "unavailable", datetime.now(UTC))
+        mock_state_tracker.get_all_states = AsyncMock(return_value={"sensor.gone": state})
+        mock_state_tracker.is_entity_monitored = AsyncMock(return_value=False)
+
+        await health_monitor._check_all_entities()
+
+        assert "sensor.gone" not in health_monitor._issue_tracker

@@ -4,6 +4,7 @@ import asyncio
 import fnmatch
 import logging
 import time
+from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime
 from typing import Any
 
@@ -226,6 +227,7 @@ class EntityDiscoveryService:
         ha_client: HomeAssistantClient,
         database: Database,
         config: Config,
+        on_refreshed: Callable[[list[dict[str, Any]]], Coroutine[Any, Any, None]] | None = None,
     ) -> None:
         """Initialize entity discovery service.
 
@@ -233,10 +235,14 @@ class EntityDiscoveryService:
             ha_client: Home Assistant API client
             database: Database manager
             config: HA Boss configuration
+            on_refreshed: Optional callback run after every successful refresh, with
+                the HA state snapshot the monitored set was built from. Used to
+                reconcile the state tracker with the new monitored set.
         """
         self.ha_client = ha_client
         self.database = database
         self.config = config
+        self.on_refreshed = on_refreshed
 
         # In-memory state
         self._monitored_set: set[str] = set()
@@ -277,8 +283,10 @@ class EntityDiscoveryService:
                     if self.config.monitoring.auto_discovery.include_scripts:
                         stats["scripts_found"] = await self._fetch_and_process_scripts()
 
-                # Build monitored entity set
-                await self._build_monitored_set()
+                # Build monitored entity set. The snapshot is also handed to
+                # on_refreshed so newly monitored entities start from a current state.
+                states = await self.ha_client.get_states()
+                await self._build_monitored_set(states)
                 stats["entities_discovered"] = len(self._auto_discovered_entities)
 
                 # Record successful refresh
@@ -297,8 +305,6 @@ class EntityDiscoveryService:
                     f"{stats['entities_discovered']} entities discovered ({duration:.2f}s)"
                 )
 
-                return stats
-
             except Exception as e:
                 duration = time.time() - start_time
                 logger.error(f"Discovery refresh failed: {e}", exc_info=True)
@@ -314,6 +320,16 @@ class EntityDiscoveryService:
                 )
 
                 raise
+
+            # Still under the lock, so reconciles apply in refresh order. A failing
+            # callback doesn't make the refresh itself a failure.
+            if self.on_refreshed:
+                try:
+                    await self.on_refreshed(states)
+                except Exception as e:
+                    logger.error(f"Error in discovery on_refreshed callback: {e}", exc_info=True)
+
+            return stats
 
     async def _fetch_and_process_automations(self) -> int:
         """Fetch automations from HA and store in database.
@@ -668,10 +684,13 @@ class EntityDiscoveryService:
 
             await session.commit()
 
-    async def _build_monitored_set(self) -> None:
+    async def _build_monitored_set(self, states: list[dict[str, Any]]) -> None:
         """Build final monitored entity set from auto-discovered + config patterns.
 
         Formula: (auto_discovered ∪ config.include) - config.exclude
+
+        Args:
+            states: Current HA state snapshot, matched against config.include
         """
         # Get all auto-discovered entities from database
         auto_discovered: set[str] = set()
@@ -699,7 +718,7 @@ class EntityDiscoveryService:
         included: set[str] = set()
         include_patterns = self.config.monitoring.include
         if include_patterns:
-            for state in await self.ha_client.get_states():
+            for state in states:
                 entity_id = state.get("entity_id")
                 if isinstance(entity_id, str) and any(
                     fnmatch.fnmatch(entity_id, pattern) for pattern in include_patterns

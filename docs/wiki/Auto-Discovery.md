@@ -34,7 +34,7 @@ monitored_entities = (auto_discovered ∪ config.include) - config.exclude
 - **Add** entities matching `monitoring.include` patterns (matched against every entity
   currently in Home Assistant, on each refresh, so a new matching entity joins at the next
   periodic or reload-triggered refresh; entities that stop matching, or are no longer
-  referenced, are dropped from monitoring on the next restart)
+  referenced, are dropped from monitoring at that refresh too)
 - **Remove** entities matching `monitoring.exclude` patterns (exclude always wins)
 
 **Example**:
@@ -147,6 +147,12 @@ Discovery automatically refreshes in these situations:
 ### 1. Startup (Always)
 Every time HA Boss starts, discovery runs to build the initial monitored set.
 
+If that first run fails (e.g. Home Assistant is still starting), HA Boss monitors **no**
+entities rather than all of them, logs a warning, and retries after 30s, doubling up to
+5 minutes (or `refresh_interval_seconds`, if shorter). Retries happen even with
+`refresh_interval_seconds: 0`. Monitoring starts when a retry (or a periodic or
+reload-triggered refresh) succeeds.
+
 ### 2. Periodic (Hourly)
 Background task refreshes discovery every hour (configurable via `refresh_interval_seconds`).
 
@@ -154,6 +160,17 @@ Background task refreshes discovery every hour (configurable via `refresh_interv
 When you reload automations/scenes/scripts in Home Assistant, HA Boss detects the event and triggers discovery.
 
 **Example**: After editing an automation in the HA UI and clicking "Reload Automations", discovery automatically runs.
+
+### What a refresh changes
+
+Every successful refresh is applied to monitoring right away:
+- **Newly monitored entities** are checked from their current state. One that is already
+  `unavailable`/`unknown` is detected and alerts after the usual grace period; there is no
+  need to wait for it to change state.
+- **Entities that left the monitored set** (no longer referenced, or no longer matching
+  `include`) stop being monitored. A pending grace period is dropped, so they never alert.
+  If one had already alerted, that alert is dismissed (no recovery notification is sent):
+  HA Boss no longer watches the entity, so it could not clear the alert later.
 
 ## Use Cases
 
