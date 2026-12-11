@@ -382,10 +382,9 @@ Add your Home Assistant details:
 ```bash
 HA_URL=http://homeassistant.local:8123
 HA_TOKEN=your_long_lived_access_token_here
-
-# Optional: Enable debug logging
-LOG_LEVEL=DEBUG
 ```
+
+For debug logging, set `logging.level: "DEBUG"` in config.yaml (`LOGGING__LEVEL=DEBUG` in `.env` only applies when config.yaml does not set `logging.level`, and the shipped templates do).
 
 ### Running Locally
 
@@ -396,8 +395,9 @@ source .venv/bin/activate  # or venv/bin/activate
 # Validate configuration
 haboss config validate
 
-# Start monitoring (foreground with debug logging)
-LOG_LEVEL=DEBUG haboss start --foreground
+# Start monitoring in the foreground (for debug logging, set
+# logging.level: "DEBUG" in config.yaml first)
+haboss start --foreground
 
 # In another terminal, check status
 haboss status
@@ -439,8 +439,9 @@ HA_TOKEN=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 # Timezone (defaults to UTC)
 TZ=America/New_York
 
-# Log level: DEBUG, INFO, WARNING, ERROR, CRITICAL
-LOG_LEVEL=INFO
+# Log level: DEBUG, INFO, WARNING, ERROR, CRITICAL. Only applies when
+# config.yaml does not set logging.level (the shipped templates do: edit it there)
+LOGGING__LEVEL=INFO
 
 # Operational mode: production, dry_run, testing
 MODE=production
@@ -562,8 +563,8 @@ Should show no errors.
 # Docker - watch for state changes and health checks
 docker-compose logs -f
 
-# Local - run in foreground with debug logging
-LOG_LEVEL=DEBUG haboss start --foreground
+# Local - run in foreground (set logging.level: "DEBUG" in config.yaml for debug logging)
+haboss start --foreground
 ```
 
 Look for:
@@ -766,9 +767,9 @@ sudo chown -R 1000:1000 data/
 
 Docker:
 ```bash
-# Edit docker-compose.yml, add:
-# environment:
-#   - LOG_LEVEL=DEBUG
+# Edit config/config.yaml:
+#   logging:
+#     level: "DEBUG"
 
 docker-compose restart
 docker-compose logs -f | grep DEBUG
@@ -776,7 +777,8 @@ docker-compose logs -f | grep DEBUG
 
 Local:
 ```bash
-LOG_LEVEL=DEBUG haboss start --foreground
+# Debug logging: set `logging.level: "DEBUG"` in config.yaml, then
+haboss start --foreground
 ```
 
 **Check database directly**:

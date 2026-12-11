@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, ClassVar, Literal
 
 import yaml
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from ha_boss.core.exceptions import ConfigurationError
@@ -53,6 +53,19 @@ class RemovedKeysMixin:
         return {k: v for k, v in data.items() if k not in cls.REMOVED_KEYS}
 
 
+class ConfigSection(BaseModel):
+    """Base for the sections of ``Config`` (``monitoring``, ``database``, ...).
+
+    Sections are plain models, not ``BaseSettings``: a ``BaseSettings`` section reads
+    bare environment variables named after its fields, so ``$PATH`` became
+    ``database.path`` and ``LEVEL`` became ``logging.level``. Environment overrides
+    come only through ``Config`` (``SECTION__FIELD``, e.g. ``DATABASE__PATH``) and
+    ``${VAR}`` placeholders in config.yaml. Unknown keys are rejected so typos are caught.
+    """
+
+    model_config = ConfigDict(extra="forbid", validate_default=True)
+
+
 class HomeAssistantInstance(RemovedKeysMixin, BaseModel):
     """Configuration for a single Home Assistant instance."""
 
@@ -87,7 +100,7 @@ class HomeAssistantInstance(RemovedKeysMixin, BaseModel):
         return v.strip().replace(" ", "_").lower()
 
 
-class HomeAssistantConfig(BaseSettings):
+class HomeAssistantConfig(ConfigSection):
     """Home Assistant connection configuration (supports single and multi-instance)."""
 
     # Legacy single-instance fields (deprecated but supported for backward compatibility)
@@ -178,7 +191,7 @@ class HomeAssistantConfig(BaseSettings):
         return self.instances[0]
 
 
-class AutoDiscoveryConfig(BaseSettings):
+class AutoDiscoveryConfig(ConfigSection):
     """Auto-discovery configuration for finding entities in automations/scenes/scripts."""
 
     enabled: bool = Field(
@@ -226,7 +239,7 @@ class EntityOverride(BaseModel):
     )
 
 
-class CloudHandlingConfig(BaseSettings):
+class CloudHandlingConfig(ConfigSection):
     """Handling for internet-dependent (cloud) integrations.
 
     Cloud integrations (HA manifest ``iot_class`` of ``cloud_polling`` /
@@ -258,7 +271,7 @@ class CloudHandlingConfig(BaseSettings):
     )
 
 
-class ActionVerificationConfig(BaseSettings):
+class ActionVerificationConfig(ConfigSection):
     """Configuration for action (service-call) verification.
 
     When enabled, HA Boss observes state-changing service calls and checks that
@@ -277,7 +290,7 @@ class ActionVerificationConfig(BaseSettings):
     )
 
 
-class MonitoringConfig(RemovedKeysMixin, BaseSettings):
+class MonitoringConfig(RemovedKeysMixin, ConfigSection):
     """Entity monitoring configuration."""
 
     CONFIG_PATH: ClassVar[str] = "monitoring"
@@ -464,7 +477,7 @@ class MonitoringConfig(RemovedKeysMixin, BaseSettings):
         return any(fnmatch.fnmatch(entity_id, pattern) for pattern in self.stale_entities)
 
 
-class NotificationsConfig(RemovedKeysMixin, BaseSettings):
+class NotificationsConfig(RemovedKeysMixin, ConfigSection):
     """Notification configuration."""
 
     CONFIG_PATH: ClassVar[str] = "notifications"
@@ -495,7 +508,7 @@ class NotificationsConfig(RemovedKeysMixin, BaseSettings):
         return [s for s in services if s and not (s.startswith("${") and s.endswith("}"))]
 
 
-class LoggingConfig(BaseSettings):
+class LoggingConfig(ConfigSection):
     """Logging configuration."""
 
     level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = Field(
@@ -522,7 +535,7 @@ class LoggingConfig(BaseSettings):
     )
 
 
-class DatabaseConfig(RemovedKeysMixin, BaseSettings):
+class DatabaseConfig(RemovedKeysMixin, ConfigSection):
     """Database configuration."""
 
     CONFIG_PATH: ClassVar[str] = "database"
@@ -539,7 +552,7 @@ class DatabaseConfig(RemovedKeysMixin, BaseSettings):
     )
 
 
-class WebSocketConfig(RemovedKeysMixin, BaseSettings):
+class WebSocketConfig(RemovedKeysMixin, ConfigSection):
     """WebSocket client configuration."""
 
     CONFIG_PATH: ClassVar[str] = "websocket"
@@ -581,7 +594,7 @@ class WebSocketConfig(RemovedKeysMixin, BaseSettings):
     )
 
 
-class RESTConfig(BaseSettings):
+class RESTConfig(ConfigSection):
     """REST API client configuration."""
 
     timeout_seconds: int = Field(
@@ -601,7 +614,7 @@ class RESTConfig(BaseSettings):
     )
 
 
-class HeartbeatConfig(BaseSettings):
+class HeartbeatConfig(ConfigSection):
     """Dead-man's-switch heartbeat configuration.
 
     When enabled, HA Boss periodically stamps an ``input_datetime`` helper in
@@ -633,7 +646,7 @@ class HeartbeatConfig(BaseSettings):
     )
 
 
-class SelfTestConfig(BaseSettings):
+class SelfTestConfig(ConfigSection):
     """Deep self-test configuration.
 
     The deep self-test validates HA Boss end-to-end against the live instance:
