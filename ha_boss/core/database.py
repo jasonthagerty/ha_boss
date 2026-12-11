@@ -628,6 +628,11 @@ class Database:
                 text("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'state_history'")
             )
             if exists:
+                # The column is typed DateTime (not a bare text() comparison), so
+                # SQLAlchemy's SQLite DateTime type binds the cutoff in the same naive
+                # "YYYY-MM-DD HH:MM:SS.ffffff" text form the old ORM model stored (tzinfo
+                # dropped, the value is already UTC). SQLite compares DATETIME values as
+                # text, so the < comparison orders correctly.
                 legacy_history = table("state_history", column("timestamp", DateTime))
                 pruned = cast(
                     CursorResult[Any],
@@ -635,7 +640,8 @@ class Database:
                         delete(legacy_history).where(legacy_history.c.timestamp < cutoff_date)
                     ),
                 )
-                deleted_counts["state_history"] = pruned.rowcount
+                # rowcount can be -1 when the driver can't report it
+                deleted_counts["state_history"] = max(pruned.rowcount, 0)
 
             await session.commit()
 
