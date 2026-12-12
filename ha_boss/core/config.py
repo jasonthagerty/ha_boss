@@ -111,8 +111,11 @@ class HomeAssistantConfig(ConfigSection):
                 "Assistant, each configured with home_assistant.url and home_assistant.token."
             )
         entry = instances[0]
-        if not isinstance(entry, dict) or "url" not in entry or "token" not in entry:
-            raise ValueError(f"{path}[0] must have url and token")
+        if not isinstance(entry, dict):
+            raise ValueError(f"{path}[0] must be a mapping with url and token")
+        missing = [key for key in ("url", "token") if key not in entry]
+        if missing:
+            raise ValueError(f"{path}[0] must have url and token (missing: {', '.join(missing)})")
         if _is_set(data.get("url")) or _is_set(data.get("token")):
             raise ValueError(
                 f"Both home_assistant.url/token and {path} are set (url/token may come from "

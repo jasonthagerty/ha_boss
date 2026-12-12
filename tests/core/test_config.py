@@ -507,8 +507,14 @@ def test_url_token_and_legacy_instances_together_are_rejected(top_level):
 
 
 def test_legacy_instance_without_url_or_token_is_rejected():
-    with pytest.raises(ValueError, match=r"instances\[0\] must have url and token"):
+    with pytest.raises(
+        ValueError, match=r"instances\[0\] must have url and token \(missing: token\)"
+    ):
         HomeAssistantConfig(instances=[{"instance_id": "x", "url": "http://b:8123"}])
+    with pytest.raises(ValueError, match=r"\(missing: url, token\)"):
+        HomeAssistantConfig(instances=[{"instance_id": "x"}])
+    with pytest.raises(ValueError, match=r"instances\[0\] must be a mapping"):
+        HomeAssistantConfig(instances=["http://b:8123"])
 
 
 def test_empty_legacy_instances_is_ignored_with_warning(caplog):
