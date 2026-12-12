@@ -1,12 +1,12 @@
 # HA Boss Deployment Guide
 
-This guide covers production deployment patterns for HA Boss, with focus on multi-instance and multi-tenant scenarios.
+This guide covers production deployment patterns for HA Boss. Each HA Boss container monitors one Home Assistant.
 
 ## Table of Contents
 
 - [Quick Start](#quick-start)
 - [Single-Instance Deployment](#single-instance-deployment)
-- [Multi-Instance Deployment (Single Tenant)](#multi-instance-deployment-single-tenant)
+- [Monitoring Several Home Assistants](#monitoring-several-home-assistants)
 - [Multi-Tenant Deployment](#multi-tenant-deployment)
 - [Security Considerations](#security-considerations)
 - [Production Best Practices](#production-best-practices)
@@ -57,10 +57,8 @@ HA_TOKEN=eyJ0eXAi...your-long-lived-token
 ```yaml
 # config/config.yaml
 home_assistant:
-  instances:
-    - instance_id: "default"
-      url: "http://homeassistant.local:8123"
-      token: "eyJ0eXAi...your-token"
+  url: "http://homeassistant.local:8123"
+  token: "eyJ0eXAi...your-token"
 ```
 
 ### Docker Compose
@@ -90,46 +88,9 @@ The image ships a process-based Docker `HEALTHCHECK`; no port needs to be publis
 
 ---
 
-## Multi-Instance Deployment (Single Tenant)
+## Monitoring Several Home Assistants
 
-**Use Case**: Monitor multiple Home Assistant instances for one user/household (e.g., main home + vacation home).
-
-### Architecture
-
-```
-┌─────────────────────────────────────┐
-│        HA Boss (Single Container)    │
-│                                      │
-│  ┌────────────┐   ┌────────────┐   │
-│  │ Instance:  │   │ Instance:  │   │
-│  │   "home"   │   │  "cabin"   │   │
-│  └────────────┘   └────────────┘   │
-│        │                 │           │
-└────────┼─────────────────┼───────────┘
-         │                 │
-         ▼                 ▼
-   ┌──────────┐      ┌──────────┐
-   │   Home   │      │  Cabin   │
-   │ Assistant│      │ Assistant│
-   └──────────┘      └──────────┘
-```
-
-### Configuration
-
-```yaml
-# config/config.yaml
-home_assistant:
-  instances:
-    - instance_id: "home"
-      url: "http://home.local:8123"
-      token: "eyJ0eXAi...home-token"
-
-    - instance_id: "cabin"
-      url: "http://cabin.external.example.com:8123"
-      token: "eyJ0eXAi...cabin-token"
-```
-
-All instances are monitored by the same container. For tenant isolation, see [Multi-Tenant Deployment](#multi-tenant-deployment).
+One HA Boss container monitors one Home Assistant. To watch several (e.g. main home + vacation home), run one container per Home Assistant, each with its own `HA_URL`/`HA_TOKEN` and data directory, as in [Multi-Tenant Deployment](#multi-tenant-deployment) below.
 
 ---
 
@@ -144,7 +105,6 @@ All instances are monitored by the same container. For tenant isolation, see [Mu
 │ HA Boss Container  │     │ HA Boss Container  │
 │   (Customer A)     │     │   (Customer B)     │
 │                    │     │                    │
-│  Instance: "home"  │     │  Instance: "home"  │
 │  Data: ./data/a    │     │  Data: ./data/b    │
 └─────────┼──────────┘     └─────────┼──────────┘
           │                          │

@@ -16,7 +16,7 @@ This document provides a comprehensive overview of HA Boss's technical architect
 
 ## System Overview
 
-HA Boss is a standalone Python service that monitors Home Assistant instances and notifies you when monitored entities go unavailable, unknown, or stale. It is read-only: it does not reload integrations or otherwise repair Home Assistant.
+HA Boss is a standalone Python service that monitors a Home Assistant instance and notifies you when monitored entities go unavailable, unknown, or stale. It is read-only: it does not reload integrations or otherwise repair Home Assistant.
 
 - Real-time monitoring of Home Assistant entities via WebSocket
 - Auto-discovery scopes monitoring to entities referenced by automations, scenes, and scripts

@@ -166,16 +166,15 @@ make ci-check
 
 **Good PR Examples**:
 - ✅ "Add WebSocket reconnection logic" (1 file, 150 lines, 5 tests)
-- ✅ "Fix config validation for multi-instance" (3 files, 200 lines)
+- ✅ "Fix config validation for placeholder tokens" (3 files, 200 lines)
 - ✅ "Refactor StateTracker to use async" (2 files, 300 lines)
 
 **Bad PR Examples**:
-- ❌ "Implement multi-instance support" (50 files, 3000 lines) → Split into:
-  - PR 1: Add multi-instance config structure
-  - PR 2: Update database models for multi-instance
-  - PR 3: Refactor components to accept instance_id
-  - PR 4: Update CLI for multi-instance
-  - PR 5: Update tests for multi-instance
+- ❌ "Implement mobile push alerts" (50 files, 3000 lines) → Split into:
+  - PR 1: Add the mobile push config settings
+  - PR 2: Add the mobile channel to the notification manager
+  - PR 3: Route escalations to the mobile channel
+  - PR 4: Validate push services in the startup self-check
 
 **Exception**: Breaking changes that must be atomic CAN be larger, but:
 - Require detailed migration guide
