@@ -1,6 +1,8 @@
 """Tests for state_tracker module."""
 
+import asyncio
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -437,3 +439,125 @@ class TestCreateStateTracker:
             )
 
             assert tracker.on_state_updated == callback
+
+
+class TestRefreshMonitoredSet:
+    """Reconciling the cache with the monitored set after a discovery refresh."""
+
+    @staticmethod
+    def _tracker(
+        mock_database: Database, monitored: set[str], on_state_updated: Any = None
+    ) -> StateTracker:
+        discovery = MagicMock()
+        discovery.get_monitored_entities = MagicMock(side_effect=lambda: set(monitored))
+        discovery.is_entity_monitored = MagicMock(side_effect=lambda eid: eid in monitored)
+        tracker = StateTracker(
+            "default", mock_database, entity_discovery=discovery, on_state_updated=on_state_updated
+        )
+        tracker._persist_entity = AsyncMock()  # type: ignore[method-assign]
+        return tracker
+
+    @staticmethod
+    def _rest(entity_id: str, state: str) -> dict[str, Any]:
+        return {
+            "entity_id": entity_id,
+            "state": state,
+            "last_updated": datetime.now(UTC).isoformat(),
+            "attributes": {},
+        }
+
+    @pytest.mark.asyncio
+    async def test_evicts_entities_no_longer_monitored(self, mock_database: Database) -> None:
+        monitored = {"light.a", "sensor.b"}
+        tracker = self._tracker(mock_database, monitored)
+        for eid in ("light.a", "sensor.b"):
+            await tracker.update_state({"entity_id": eid, "new_state": self._rest(eid, "on")})
+
+        monitored.discard("sensor.b")  # no longer referenced by any automation
+        evicted = await tracker.refresh_monitored_set([])
+
+        assert evicted == {"sensor.b"}
+        assert set(await tracker.get_all_states()) == {"light.a"}
+
+    @pytest.mark.asyncio
+    async def test_adds_newly_monitored_entities_through_update_path(
+        self, mock_database: Database
+    ) -> None:
+        """A new entity is cached from the snapshot and the health callback runs for it."""
+        callback = AsyncMock()
+        monitored = {"light.a"}
+        tracker = self._tracker(mock_database, monitored, on_state_updated=callback)
+
+        monitored.add("sensor.new")
+        evicted = await tracker.refresh_monitored_set(
+            [self._rest("sensor.new", "unavailable"), self._rest("sensor.other", "on")]
+        )
+
+        assert evicted == set()
+        new_state = await tracker.get_state("sensor.new")
+        assert new_state is not None and new_state.state == "unavailable"
+        assert await tracker.get_state("sensor.other") is None  # not monitored
+        callback.assert_awaited_once()
+        assert callback.await_args.args[0].entity_id == "sensor.new"
+        assert callback.await_args.args[1] is None
+
+    @pytest.mark.asyncio
+    async def test_live_event_racing_the_add_is_not_overwritten(
+        self, mock_database: Database
+    ) -> None:
+        """A live event that lands between the absence check and the insert wins."""
+        tracker = self._tracker(mock_database, {"sensor.new"})
+        await tracker._lock.acquire()
+        # Both queue on the lock: the refresh (eviction step) first, then the event
+        refresh = asyncio.create_task(
+            tracker.refresh_monitored_set([self._rest("sensor.new", "unavailable")])
+        )
+        live = asyncio.create_task(
+            tracker.update_state(
+                {"entity_id": "sensor.new", "new_state": self._rest("sensor.new", "on")}
+            )
+        )
+        await asyncio.sleep(0)
+        tracker._lock.release()
+        await asyncio.gather(refresh, live)
+
+        cached = await tracker.get_state("sensor.new")
+        assert cached is not None and cached.state == "on"
+
+    @pytest.mark.asyncio
+    async def test_keeps_cached_state_over_older_snapshot(self, mock_database: Database) -> None:
+        """An entity already cached (from a live event) is not overwritten by the snapshot."""
+        tracker = self._tracker(mock_database, {"light.a"})
+        await tracker.update_state(
+            {"entity_id": "light.a", "new_state": self._rest("light.a", "on")}
+        )
+
+        await tracker.refresh_monitored_set([self._rest("light.a", "unavailable")])
+
+        cached = await tracker.get_state("light.a")
+        assert cached is not None and cached.state == "on"
+
+    @pytest.mark.asyncio
+    async def test_persistence_failure_does_not_abort_reconcile(
+        self, mock_database: Database
+    ) -> None:
+        tracker = self._tracker(mock_database, {"sensor.x", "sensor.y"})
+        tracker._persist_entity = AsyncMock(  # type: ignore[method-assign]
+            side_effect=[DatabaseError("locked"), None]
+        )
+
+        await tracker.refresh_monitored_set(
+            [self._rest("sensor.x", "on"), self._rest("sensor.y", "on")]
+        )
+
+        assert await tracker.get_state("sensor.y") is not None
+
+    @pytest.mark.asyncio
+    async def test_noop_without_discovery(self, state_tracker: StateTracker) -> None:
+        state_tracker._persist_entity = AsyncMock()  # type: ignore[method-assign]
+        await state_tracker.update_state(
+            {"entity_id": "sensor.a", "new_state": self._rest("sensor.a", "on")}
+        )
+
+        assert await state_tracker.refresh_monitored_set([self._rest("sensor.z", "on")]) == set()
+        assert set(await state_tracker.get_all_states()) == {"sensor.a"}

@@ -140,20 +140,30 @@ class StateTracker:
                 f"({filtered_count} filtered out by discovery)"
             )
 
-    async def update_state(self, state_data: dict[str, Any]) -> None:
+    async def update_state(
+        self, state_data: dict[str, Any], *, only_if_absent: bool = False
+    ) -> bool:
         """Update entity state from WebSocket state_changed event.
 
         Args:
             state_data: State change event data from WebSocket
+            only_if_absent: Cache the state only if the entity isn't cached yet,
+                checked under the cache lock (so a live event that got there first
+                is never overwritten by an older snapshot)
+
+        Returns:
+            True only if the state was written to the cache; False when it was
+            filtered or skipped (including an only_if_absent add for an entity
+            already cached) and for the removal path (new_state None)
         """
         entity_id = state_data.get("entity_id")
         if not entity_id:
             logger.warning("Received state_changed event without entity_id")
-            return
+            return False
 
         # Filter entities based on discovery service
         if self.entity_discovery and not self.entity_discovery.is_entity_monitored(entity_id):
-            return
+            return False
 
         if "new_state" not in state_data:
             # Not a state_changed event (e.g. a bare REST state passed by mistake).
@@ -162,19 +172,19 @@ class StateTracker:
                 f"Ignoring state update for {entity_id} without a 'new_state' key "
                 f"(expected the WebSocket state_changed event shape)"
             )
-            return
+            return False
 
         new_state_data = state_data["new_state"]
         if new_state_data is None:
             # HA sends new_state=None when an entity is removed from Home Assistant
             if entity_id in self._cache:
                 await self._remove_entity(entity_id)
-            return
+            return False
 
         # If new_state_data is an empty dict or incomplete, skip this event
         if not new_state_data:
             logger.debug(f"Skipping incomplete state event for {entity_id}")
-            return
+            return False
 
         # Extract state information
         new_state = new_state_data.get("state")
@@ -198,6 +208,8 @@ class StateTracker:
         # Update cache
         async with self._lock:
             old_state = self._cache.get(entity_id)
+            if only_if_absent and old_state is not None:
+                return False
             self._cache[entity_id] = new_entity_state
 
             # Persist to database
@@ -218,6 +230,7 @@ class StateTracker:
                 await self.on_state_updated(new_entity_state, old_state)
             except Exception as e:
                 logger.error(f"Error in state_updated callback: {e}", exc_info=True)
+        return True
 
     async def get_state(self, entity_id: str) -> EntityState | None:
         """Get current state for an entity.
@@ -359,30 +372,53 @@ class StateTracker:
                 del self._cache[entity_id]
                 logger.info(f"Entity {entity_id} removed from cache")
 
-    async def refresh_monitored_set(self) -> None:
-        """Refresh monitored entity set after discovery refresh.
+    async def refresh_monitored_set(self, states: list[dict[str, Any]]) -> set[str]:
+        """Reconcile the cache with the discovery service's current monitored set.
 
-        Called after EntityDiscoveryService completes a refresh to remove entities
-        that are no longer in the monitored set.
+        Called after every successful discovery refresh. Entities that left the
+        monitored set are evicted. Entities that joined it are cached from
+        ``states`` through :meth:`update_state`, so the on_state_updated callback
+        runs the normal health check and an entity that is already unavailable or
+        unknown is detected (after its grace period). Entities already cached are
+        left alone: their cached state came from a live event and may be newer
+        than the snapshot.
+
+        Args:
+            states: HA state snapshot (REST format) taken by the discovery refresh
+
+        Returns:
+            Entity IDs evicted from the cache
         """
         if not self.entity_discovery:
-            return
+            return set()
+
+        monitored = self.entity_discovery.get_monitored_entities()
 
         async with self._lock:
-            # Get current monitored set from discovery service
-            monitored = self.entity_discovery.get_monitored_entities()
-
-            # Remove entities no longer in monitored set
-            to_remove = [eid for eid in self._cache if eid not in monitored]
-
-            for entity_id in to_remove:
+            evicted = {eid for eid in self._cache if eid not in monitored}
+            for entity_id in evicted:
                 del self._cache[entity_id]
                 logger.debug(f"Removed {entity_id} from cache (no longer monitored)")
 
-            if to_remove:
-                logger.info(
-                    f"Refreshed monitored set: removed {len(to_remove)} entities from cache"
-                )
+        added = 0
+        for state_data in states:
+            new_id = state_data.get("entity_id")
+            # Unlocked cache check is only a fast path; only_if_absent re-checks under
+            # the lock, so a live event cached meanwhile is never overwritten.
+            if new_id not in monitored or new_id in self._cache:
+                continue
+            try:
+                # Re-checked under the lock: a live event may have cached it meanwhile
+                if await self.update_state(
+                    {"entity_id": new_id, "new_state": state_data}, only_if_absent=True
+                ):
+                    added += 1
+            except Exception as e:
+                logger.error(f"Failed to add newly monitored entity {new_id}: {e}")
+
+        if evicted or added:
+            logger.info(f"Reconciled monitored set: {added} entities added, {len(evicted)} removed")
+        return evicted
 
 
 async def create_state_tracker(

@@ -38,8 +38,8 @@ monitoring:
 
   # Entity patterns to ADD to auto-discovered entities (glob patterns)
   # Use this to manually include entities not found in automations. Matched against
-  # all current HA entities on each discovery refresh, which picks up NEW matches;
-  # entities that stop matching are dropped from monitoring on the next restart.
+  # all current HA entities on each discovery refresh (startup, periodic, reload):
+  # new matches join and entities that stop matching leave at that refresh.
   # With auto_discovery.enabled: false (all entities monitored), a non-empty include
   # instead LIMITS monitoring to matching entities.
   # Example: ["input_boolean.*", "sensor.manual_monitor"]
@@ -141,6 +141,9 @@ notifications:
 # alerts when the stamp goes stale (e.g. no beat for 3x the interval), so HA
 # itself notices a dead/hung HA Boss. Create the helper in HA first
 # (Settings -> Devices & Services -> Helpers -> Date and/or time).
+# The beat is also withheld while HA Boss is blind: the WebSocket event stream is
+# down (require_websocket, default true), or entity discovery has been failing
+# since startup for 15+ minutes (it monitors nothing until discovery succeeds).
 heartbeat:
   enabled: false
   entity_id: "input_datetime.ha_boss_heartbeat"

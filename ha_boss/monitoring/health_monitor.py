@@ -120,7 +120,32 @@ class HealthMonitor:
             if not self._should_monitor_entity(entity_id):
                 continue
 
+            # A discovery refresh may have evicted it since the snapshot was taken;
+            # checking it now would re-track an entity forget_entities() just cleared.
+            if not await self.state_tracker.is_entity_monitored(entity_id):
+                continue
+
             await self._check_entity_health(entity_state)
+
+    def forget_entities(self, entity_ids: set[str]) -> set[str]:
+        """Drop all issue tracking for entities that are no longer monitored.
+
+        Clears any pending grace period and the already-reported flag, so an entity
+        evicted from monitoring never alerts later, and starts with a clean slate if
+        it is monitored again. No recovery is reported: the entity didn't recover,
+        HA Boss just stopped watching it.
+
+        Args:
+            entity_ids: Entities evicted from the state tracker
+
+        Returns:
+            The subset that had an issue reported (an alert may still be showing)
+        """
+        reported = entity_ids & self._reported_issues
+        for entity_id in entity_ids:
+            self._issue_tracker.pop(entity_id, None)
+        self._reported_issues -= entity_ids
+        return reported
 
     def begin_settling_period(self, seconds: int) -> None:
         """Suppress issue reporting for a while after a (re)connect.
@@ -268,7 +293,19 @@ class HealthMonitor:
             # Grace period elapsed - report if not already reported
             if entity_id not in self._reported_issues:
                 await self._report_issue(entity_state, issue_type, first_detected)
-                self._reported_issues.add(entity_id)
+                # Invariant: an entity is in _reported_issues only while its reported
+                # episode is still tracked and the entity still monitored. _report_issue
+                # awaits, and a discovery refresh may evict the entity meanwhile
+                # (forget_entities drops the episode; the service dismisses the alert
+                # after sending, see HABossService._on_health_issue) and maybe re-add it
+                # as a new episode (different first_detected). So re-check both here.
+                tracked = self._issue_tracker.get(entity_id)
+                if (
+                    tracked is not None
+                    and tracked[1] == first_detected
+                    and await self.state_tracker.is_entity_monitored(entity_id)
+                ):
+                    self._reported_issues.add(entity_id)
 
         else:
             # New issue detected - start tracking

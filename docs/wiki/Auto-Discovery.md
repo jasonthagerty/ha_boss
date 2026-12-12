@@ -34,7 +34,7 @@ monitored_entities = (auto_discovered ∪ config.include) - config.exclude
 - **Add** entities matching `monitoring.include` patterns (matched against every entity
   currently in Home Assistant, on each refresh, so a new matching entity joins at the next
   periodic or reload-triggered refresh; entities that stop matching, or are no longer
-  referenced, are dropped from monitoring on the next restart)
+  referenced, are dropped from monitoring at that refresh too)
 - **Remove** entities matching `monitoring.exclude` patterns (exclude always wins)
 
 **Example**:
@@ -147,6 +147,26 @@ Discovery automatically refreshes in these situations:
 ### 1. Startup (Always)
 Every time HA Boss starts, discovery runs to build the initial monitored set.
 
+If that first run fails, HA Boss monitors **no** entities rather than all of them. It
+logs a warning and retries after 30s, doubling up to 5 minutes (or
+`refresh_interval_seconds`, if shorter). Retries happen even with
+`refresh_interval_seconds: 0`. If discovery is still failing after 3 minutes, it raises a
+persistent notification in Home Assistant ("HA Boss self-check warning": entity discovery
+failed, monitoring NO entities); a host reboot where HA takes a minute or two to start
+stays quiet. A notification left over from a previous run is dismissed when startup
+discovery succeeds. Monitoring starts when a retry (or a periodic or reload-triggered
+refresh) succeeds, and the notification is dismissed then. If discovery
+is still failing 15 minutes after startup, the [heartbeat](Configuration) is withheld so
+Home Assistant's dead-man's-switch automation reports HA Boss as down.
+
+The notification and heartbeat withholding apply to this initial discovery only. If a
+later (periodic or reload-triggered) refresh fails, HA Boss keeps monitoring the last
+successfully discovered set and tries again at the next refresh.
+
+A refresh is deferred (logged as a warning; it changes nothing and isn't recorded as a
+failed refresh) while Home Assistant reports it is not yet `RUNNING`: during a restart its entity list is incomplete, and entities missing
+from it would otherwise be dropped from monitoring.
+
 ### 2. Periodic (Hourly)
 Background task refreshes discovery every hour (configurable via `refresh_interval_seconds`).
 
@@ -154,6 +174,29 @@ Background task refreshes discovery every hour (configurable via `refresh_interv
 When you reload automations/scenes/scripts in Home Assistant, HA Boss detects the event and triggers discovery.
 
 **Example**: After editing an automation in the HA UI and clicking "Reload Automations", discovery automatically runs.
+
+### What a refresh changes
+
+Every successful refresh is applied to monitoring right away:
+- **Newly monitored entities** are checked from their current state. One that is already
+  `unavailable`/`unknown` is detected and alerts after the usual grace period; there is no
+  need to wait for it to change state.
+- **Entities that left the monitored set** (no longer referenced, or no longer matching
+  `include`) stop being monitored. A pending grace period is dropped, so they never alert.
+  If one had already alerted and `notifications.on_issue_detected` is on, that alert is
+  dismissed (no recovery notification is sent): HA Boss no longer watches the entity, so
+  it could not clear the alert later.
+- **A failed config fetch keeps what was known.** If one automation's or script's config
+  can't be fetched during a refresh (e.g. a timeout), its previously discovered entities
+  stay monitored instead of being dropped; the next successful fetch updates them. This
+  also applies when the fetch fails every time (e.g. an automation the config API can't
+  serve): its last-known entities stay monitored until it is deleted or disabled.
+- **An empty automation, scene or script list is treated as a glitch.** If Home Assistant
+  reports no automations (or no scenes, or no scripts) while some were discovered before,
+  their entities are kept and a warning is logged (this survives restarts: the
+  relationships are stored). So deleting your *last* automation (or scene, or script)
+  keeps its entities monitored until one exists again; use `monitoring.exclude` to drop
+  them sooner.
 
 ## Use Cases
 

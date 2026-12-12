@@ -4,6 +4,7 @@ import asyncio
 import fnmatch
 import logging
 import time
+from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime
 from typing import Any
 
@@ -20,6 +21,7 @@ from ha_boss.core.database import (
     Script,
     ScriptEntity,
 )
+from ha_boss.core.exceptions import HomeAssistantNotReadyError
 from ha_boss.core.ha_client import HomeAssistantClient
 
 logger = logging.getLogger(__name__)
@@ -226,6 +228,7 @@ class EntityDiscoveryService:
         ha_client: HomeAssistantClient,
         database: Database,
         config: Config,
+        on_refreshed: Callable[[list[dict[str, Any]]], Coroutine[Any, Any, None]] | None = None,
     ) -> None:
         """Initialize entity discovery service.
 
@@ -233,10 +236,14 @@ class EntityDiscoveryService:
             ha_client: Home Assistant API client
             database: Database manager
             config: HA Boss configuration
+            on_refreshed: Optional callback run after every successful refresh, with
+                the HA state snapshot the monitored set was built from. Used to
+                reconcile the state tracker with the new monitored set.
         """
         self.ha_client = ha_client
         self.database = database
         self.config = config
+        self.on_refreshed = on_refreshed
 
         # In-memory state
         self._monitored_set: set[str] = set()
@@ -267,6 +274,16 @@ class EntityDiscoveryService:
             }
 
             try:
+                # While HA is starting, /api/states is partial: automations or include
+                # matches missing from it would be dropped from the monitored set (and
+                # their alerts dismissed). Defer until HA reports RUNNING. A missing
+                # 'state' key (older HA versions) is treated as RUNNING.
+                ha_state = (await self.ha_client.get_config()).get("state")
+                if ha_state is not None and ha_state != "RUNNING":
+                    raise HomeAssistantNotReadyError(
+                        f"Home Assistant is not running yet (state={ha_state})"
+                    )
+
                 # Fetch and process automations, scenes, scripts
                 if self.config.monitoring.auto_discovery.enabled:
                     stats["automations_found"] = await self._fetch_and_process_automations()
@@ -277,8 +294,10 @@ class EntityDiscoveryService:
                     if self.config.monitoring.auto_discovery.include_scripts:
                         stats["scripts_found"] = await self._fetch_and_process_scripts()
 
-                # Build monitored entity set
-                await self._build_monitored_set()
+                # Build monitored entity set. The snapshot is also handed to
+                # on_refreshed so newly monitored entities start from a current state.
+                states = await self.ha_client.get_states()
+                await self._build_monitored_set(states)
                 stats["entities_discovered"] = len(self._auto_discovered_entities)
 
                 # Record successful refresh
@@ -297,7 +316,10 @@ class EntityDiscoveryService:
                     f"{stats['entities_discovered']} entities discovered ({duration:.2f}s)"
                 )
 
-                return stats
+            except HomeAssistantNotReadyError as e:
+                # Expected while HA restarts: deferred, not a failed refresh
+                logger.warning(f"Discovery refresh deferred: {e}")
+                raise
 
             except Exception as e:
                 duration = time.time() - start_time
@@ -315,6 +337,16 @@ class EntityDiscoveryService:
 
                 raise
 
+            # Still under the lock, so reconciles apply in refresh order. A failing
+            # callback doesn't make the refresh itself a failure.
+            if self.on_refreshed:
+                try:
+                    await self.on_refreshed(states)
+                except Exception as e:
+                    logger.error(f"Error in discovery on_refreshed callback: {e}", exc_info=True)
+
+            return stats
+
     async def _fetch_and_process_automations(self) -> int:
         """Fetch automations from HA and store in database.
 
@@ -331,10 +363,15 @@ class EntityDiscoveryService:
 
         logger.debug(f"Processing {len(automations)} automations")
 
-        # Clear existing automation relationships
-        async with self.database.async_session() as session:
-            await session.execute(delete(AutomationEntity))
-            await session.commit()
+        # Drop relationships of automations that are gone (or now skipped as disabled).
+        # Each remaining automation replaces its own rows in _process_automation, so
+        # one whose config fetch fails keeps its previous relationships.
+        await self._prune_relationships(
+            AutomationEntity,
+            AutomationEntity.automation_id,
+            [a.get("entity_id", "") for a in automations],
+            "automations",
+        )
 
         # Process each automation
         for auto_state in automations:
@@ -364,7 +401,15 @@ class EntityDiscoveryService:
             try:
                 config = await self.ha_client.get_automation_config(str(config_id))
             except Exception as e:
-                logger.warning(f"Could not fetch config for {entity_id} (id={config_id}): {e}")
+                # Likely transient: keep its previously discovered entities rather than
+                # evicting them (and dismissing their alerts) for one failed fetch.
+                logger.warning(
+                    f"Could not fetch config for {entity_id} (id={config_id}); keeping its "
+                    f"previously discovered entities: {e}"
+                )
+                # A new automation gets no Automation row until a fetch succeeds; nothing
+                # reads that row (monitoring, stats and self-test use the relationships)
+                return
         else:
             logger.warning(
                 f"{entity_id} has no 'id' attribute; cannot fetch config for entity extraction"
@@ -384,6 +429,14 @@ class EntityDiscoveryService:
                 )
             )
             existing = result.scalar_one_or_none()
+
+            # Replace this automation's relationships with the freshly extracted ones
+            await session.execute(
+                delete(AutomationEntity).where(
+                    AutomationEntity.instance_id == instance_id,
+                    AutomationEntity.automation_id == entity_id,
+                )
+            )
 
             trigger_config = config.get("triggers", config.get("trigger"))
             condition_config = config.get("conditions", config.get("condition"))
@@ -453,10 +506,13 @@ class EntityDiscoveryService:
 
         logger.debug(f"Processing {len(scenes)} scenes")
 
-        # Clear existing scene relationships
-        async with self.database.async_session() as session:
-            await session.execute(delete(SceneEntity))
-            await session.commit()
+        # Drop relationships of scenes that are gone; each remaining scene replaces its
+        # own rows in _process_scene (scenes carry their entities in their state
+        # attributes, so there is no per-scene fetch to fail). An empty list while
+        # rows exist is treated as a glitch and keeps them.
+        await self._prune_relationships(
+            SceneEntity, SceneEntity.scene_id, [s.get("entity_id", "") for s in scenes], "scenes"
+        )
 
         # Process each scene
         for scene_state in scenes:
@@ -490,6 +546,14 @@ class EntityDiscoveryService:
                 )
             )
             existing = result.scalar_one_or_none()
+
+            # Replace this scene's relationships with the freshly extracted ones
+            await session.execute(
+                delete(SceneEntity).where(
+                    SceneEntity.instance_id == instance_id,
+                    SceneEntity.scene_id == entity_id,
+                )
+            )
 
             if existing:
                 # Update existing record
@@ -563,16 +627,57 @@ class EntityDiscoveryService:
         except Exception as e:
             logger.warning(f"Could not fetch entity registry for script object_ids: {e}")
 
-        # Clear existing script relationships
-        async with self.database.async_session() as session:
-            await session.execute(delete(ScriptEntity))
-            await session.commit()
+        # Drop relationships of scripts that are gone; each remaining script replaces
+        # its own rows in _process_script (keeping them if its config fetch fails).
+        await self._prune_relationships(
+            ScriptEntity,
+            ScriptEntity.script_id,
+            [s.get("entity_id", "") for s in scripts],
+            "scripts",
+        )
 
         # Process each script
         for script_state in scripts:
             await self._process_script(script_state, object_id_map)
 
         return len(scripts)
+
+    async def _prune_relationships(
+        self,
+        table: type[AutomationEntity] | type[SceneEntity] | type[ScriptEntity],
+        item_column: Any,
+        item_ids: list[str],
+        kind: str,
+    ) -> None:
+        """Delete this instance's relationship rows for items not in ``item_ids``.
+
+        An empty ``item_ids`` while rows exist is treated as a glitch (a partial or
+        empty state list) rather than every item having been deleted: pruning would
+        evict all their entities and dismiss their alerts. The rows are kept, with a
+        warning.
+
+        Args:
+            table: Relationship table (AutomationEntity, SceneEntity or ScriptEntity)
+            item_column: Its automation/scene/script id column
+            item_ids: Entity IDs of the automations/scenes/scripts HA reported
+            kind: "automations", "scenes" or "scripts", for the log
+        """
+        instance_id = self.ha_client.instance_id
+        async with self.database.async_session() as session:
+            if not item_ids:
+                result = await session.execute(
+                    select(table.id).where(table.instance_id == instance_id).limit(1)
+                )
+                if result.first() is not None:
+                    logger.warning(
+                        f"Home Assistant reported no {kind}; keeping the entities discovered "
+                        f"from {kind} before (an empty list is more likely a glitch)"
+                    )
+                return
+            await session.execute(
+                delete(table).where(table.instance_id == instance_id, item_column.not_in(item_ids))
+            )
+            await session.commit()
 
     async def _process_script(
         self, script_state: dict[str, Any], object_id_map: dict[str, str] | None = None
@@ -601,7 +706,13 @@ class EntityDiscoveryService:
             try:
                 config = await self.ha_client.get_script_config(object_id)
             except Exception as e:
-                logger.warning(f"Could not fetch config for {entity_id}: {e}")
+                logger.warning(
+                    f"Could not fetch config for {entity_id}; keeping its previously "
+                    f"discovered entities: {e}"
+                )
+                # A new script gets no Script row until a fetch succeeds; nothing reads
+                # that row (monitoring, stats and self-test use the relationships)
+                return
 
         # Extract entity references
         entity_refs = EntityExtractor.extract_from_script(config)
@@ -617,6 +728,14 @@ class EntityDiscoveryService:
                 )
             )
             existing = result.scalar_one_or_none()
+
+            # Replace this script's relationships with the freshly extracted ones
+            await session.execute(
+                delete(ScriptEntity).where(
+                    ScriptEntity.instance_id == instance_id,
+                    ScriptEntity.script_id == entity_id,
+                )
+            )
 
             if existing:
                 # Update existing record
@@ -668,26 +787,24 @@ class EntityDiscoveryService:
 
             await session.commit()
 
-    async def _build_monitored_set(self) -> None:
+    async def _build_monitored_set(self, states: list[dict[str, Any]]) -> None:
         """Build final monitored entity set from auto-discovered + config patterns.
 
         Formula: (auto_discovered ∪ config.include) - config.exclude
+
+        Args:
+            states: Current HA state snapshot, matched against config.include
         """
         # Get all auto-discovered entities from database
         auto_discovered: set[str] = set()
+        instance_id = self.ha_client.instance_id
 
         async with self.database.async_session() as session:
-            # Get entities from automation relationships
-            result = await session.execute(select(AutomationEntity.entity_id).distinct())
-            auto_discovered.update(entity_id for (entity_id,) in result.all())
-
-            # Get entities from scene relationships
-            result = await session.execute(select(SceneEntity.entity_id).distinct())
-            auto_discovered.update(entity_id for (entity_id,) in result.all())
-
-            # Get entities from script relationships
-            result = await session.execute(select(ScriptEntity.entity_id).distinct())
-            auto_discovered.update(entity_id for (entity_id,) in result.all())
+            for table in (AutomationEntity, SceneEntity, ScriptEntity):
+                result = await session.execute(
+                    select(table.entity_id).where(table.instance_id == instance_id).distinct()
+                )
+                auto_discovered.update(entity_id for (entity_id,) in result.all())
 
         self._auto_discovered_entities = auto_discovered
 
@@ -699,7 +816,7 @@ class EntityDiscoveryService:
         included: set[str] = set()
         include_patterns = self.config.monitoring.include
         if include_patterns:
-            for state in await self.ha_client.get_states():
+            for state in states:
                 entity_id = state.get("entity_id")
                 if isinstance(entity_id, str) and any(
                     fnmatch.fnmatch(entity_id, pattern) for pattern in include_patterns
@@ -808,6 +925,8 @@ class EntityDiscoveryService:
                 except asyncio.CancelledError:
                     logger.info("Periodic refresh task cancelled")
                     break
+                except HomeAssistantNotReadyError:
+                    pass  # discover_and_refresh logged it as a warning; retried next interval
                 except Exception as e:
                     logger.error(f"Periodic refresh failed: {e}", exc_info=True)
                     # Continue running despite errors

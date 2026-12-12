@@ -147,7 +147,7 @@ Entity monitoring configuration for state tracking and health checks.
 
 | Setting | Type | Default | Range | Description |
 |---------|------|---------|-------|-------------|
-| `include` | list[string] | `[]` | - | Entity patterns to add to the auto-discovered set, matched against all current HA entities on each discovery refresh (new matches are added then; entities that stop matching are dropped on restart). With auto-discovery off, a non-empty `include` instead limits monitoring to matches (see [Auto-Discovery](Auto-Discovery)) |
+| `include` | list[string] | `[]` | - | Entity patterns to add to the auto-discovered set, matched against all current HA entities on each discovery refresh (new matches are added and entities that stop matching are dropped at that refresh). With auto-discovery off, a non-empty `include` instead limits monitoring to matches (see [Auto-Discovery](Auto-Discovery)) |
 | `exclude` | list[string] | See below | - | Entity patterns to exclude (wins over `include`) |
 | `unavailable_ok` | list[string] | `[]` | - | Entity patterns for which `unavailable` is normal (e.g. a TV that reports unavailable when off). Matching entities aren't alerted for `unavailable` or `unknown` |
 | `unknown_ok_domains` | list[string] | `button`, `input_button`, `scene`, `event`, `notify`, `conversation`, `tts`, `stt`, `wake_word`, `ai_task` | - | Domains whose normal state is `unknown` (state is the last-used timestamp, `unknown` until first use). `unknown` isn't alerted for them; `unavailable` still is. Setting it replaces the default list |
