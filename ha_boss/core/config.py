@@ -115,8 +115,9 @@ class HomeAssistantConfig(ConfigSection):
             raise ValueError(f"{path}[0] must have url and token")
         if _is_set(data.get("url")) or _is_set(data.get("token")):
             raise ValueError(
-                f"Both home_assistant.url/token and {path} are set. {path} is deprecated: "
-                "keep url and token and delete instances."
+                f"Both home_assistant.url/token and {path} are set (url/token may come from "
+                "the HOME_ASSISTANT__URL / HOME_ASSISTANT__TOKEN environment variables). "
+                f"{path} is deprecated: keep url and token and delete instances."
             )
         if path not in _warned_removed_keys:
             _warned_removed_keys.add(path)

@@ -183,7 +183,7 @@ class ActionVerifier:
         if raw_entity_id is None:
             # device_id / area_id only — out of v1 scope
             logger.debug(
-                "action_verifier: no entity_id in service_data for " f"{domain}.{service}, skipping"
+                f"action_verifier: no entity_id in service_data for {domain}.{service}, skipping"
             )
             return
 
