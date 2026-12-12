@@ -317,8 +317,9 @@ HA_TOKEN=your_long_lived_access_token_here
 # Validate configuration
 haboss config validate
 
-# Start monitoring (foreground with debug logging)
-LOG_LEVEL=DEBUG haboss start --foreground
+# Start monitoring in the foreground (for debug logging, set
+# logging.level: "DEBUG" in config.yaml first)
+haboss start --foreground
 
 # In another terminal, check status
 haboss status
@@ -675,9 +676,9 @@ sqlite3 data/ha_boss.db "VACUUM;"
 
 **Docker**:
 ```bash
-# Edit docker-compose.yml
-environment:
-  - LOG_LEVEL=DEBUG
+# Edit config/config.yaml
+logging:
+  level: "DEBUG"
 
 # Restart
 docker-compose restart
@@ -688,8 +689,8 @@ docker-compose logs -f | grep DEBUG
 
 **Local**:
 ```bash
-# Run with debug logging
-LOG_LEVEL=DEBUG haboss start --foreground
+# Debug logging: set `logging.level: "DEBUG"` in config.yaml, then
+haboss start --foreground
 ```
 
 #### Check Database
