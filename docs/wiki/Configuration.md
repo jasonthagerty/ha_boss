@@ -126,8 +126,8 @@ home_assistant:
 ```
 
 **Environment Variables**:
-- `HOME_ASSISTANT__URL` or `HA_URL`
-- `HOME_ASSISTANT__TOKEN` or `HA_TOKEN`
+- `HA_URL` / `HA_TOKEN` through the `"${HA_URL}"` / `"${HA_TOKEN}"` placeholders above
+- `HOME_ASSISTANT__URL` / `HOME_ASSISTANT__TOKEN` (only when config.yaml has no `url`/`token`)
 
 **Notes**:
 - URL is automatically stripped of trailing slashes
@@ -339,7 +339,7 @@ logging:
 ```
 
 **Environment Variables**:
-- `LOGGING__LEVEL` or `LOG_LEVEL`
+- `LOGGING__LEVEL`
 - `LOGGING__FORMAT`
 - `LOGGING__FILE`
 - `LOGGING__MAX_SIZE_MB`
@@ -496,7 +496,17 @@ Retry delays increase exponentially:
 
 ## Environment Variables
 
-HA Boss supports environment variable overrides for all configuration settings using the **nested delimiter** pattern.
+HA Boss has two supported routes for configuration from the environment:
+
+1. **`${VAR}` placeholders** in config.yaml (e.g. `token: "${HA_TOKEN}"`), substituted when the file is loaded.
+2. **`SECTION__FIELD` variables** (the **nested delimiter** pattern below, any depth, e.g. `MONITORING__AUTO_DISCOVERY__ENABLED`) and the top-level `MODE`. These fill in settings that config.yaml does not set; **a key set in config.yaml wins** over its variable. List settings take JSON, e.g. `MONITORING__EXCLUDE='["sensor.time*"]'`.
+
+Bare field names are **not** read: `PATH`, `LEVEL`, `TIMEOUT_SECONDS` or `RETENTION_DAYS` in the environment do not change `database.path`, `logging.level`, `rest.timeout_seconds` or `database.retention_days`. Use `DATABASE__PATH`, `LOGGING__LEVEL`, and so on.
+
+Caveats:
+- Variables are also read from a `.env` file in the working directory.
+- A variable named after a whole section (`DATABASE`, `LOGGING`, `MONITORING`, ...) is parsed as JSON for that section, e.g. `DATABASE='{"retention_days": 5}'`. Don't set these by accident.
+- A `SECTION__FIELD` variable naming a setting that does not exist (a typo such as `MONITORING__GRACE_PERIOD`) stops HA Boss from starting with an "Extra inputs are not permitted" error, as an unknown key in config.yaml does.
 
 ### Nested Field Naming
 
@@ -512,16 +522,16 @@ MONITORING__GRACE_PERIOD_SECONDS=300
 ### Common Environment Variables
 
 ```bash
-# Required
+# Required (substituted into config.yaml's "${HA_URL}" / "${HA_TOKEN}")
 HA_URL=http://homeassistant.local:8123
 HA_TOKEN=your_long_lived_access_token_here
 
-# Optional shortcuts (alternative to nested format)
-LOG_LEVEL=INFO
+# Optional (only used when config.yaml does not set logging.level / mode)
+LOGGING__LEVEL=INFO
 MODE=production
 
 # Development
-LOG_LEVEL=DEBUG
+LOGGING__LEVEL=DEBUG
 MODE=dry_run
 
 # Testing
@@ -533,13 +543,13 @@ TEST_HA_TOKEN=test_token
 
 | Environment Variable | Config Path | Type | Example |
 |---------------------|-------------|------|---------|
-| `HA_URL` or `HOME_ASSISTANT__URL` | `home_assistant.url` | string | `http://homeassistant.local:8123` |
-| `HA_TOKEN` or `HOME_ASSISTANT__TOKEN` | `home_assistant.token` | string | `eyJ0eXAiOiJKV...` |
+| `HA_URL` (via `"${HA_URL}"`) or `HOME_ASSISTANT__URL` | `home_assistant.url` | string | `http://homeassistant.local:8123` |
+| `HA_TOKEN` (via `"${HA_TOKEN}"`) or `HOME_ASSISTANT__TOKEN` | `home_assistant.token` | string | `eyJ0eXAiOiJKV...` |
 | `MONITORING__GRACE_PERIOD_SECONDS` | `monitoring.grace_period_seconds` | integer | `300` |
 | `MONITORING__STALE_THRESHOLD_SECONDS` | `monitoring.stale_threshold_seconds` | integer | `3600` |
 | `MONITORING__SNAPSHOT_INTERVAL_SECONDS` | `monitoring.snapshot_interval_seconds` | integer | `300` |
 | `NOTIFICATIONS__ON_ISSUE_DETECTED` | `notifications.on_issue_detected` | boolean | `true` |
-| `LOG_LEVEL` or `LOGGING__LEVEL` | `logging.level` | string | `INFO` |
+| `LOGGING__LEVEL` | `logging.level` | string | `INFO` |
 | `LOGGING__FORMAT` | `logging.format` | string | `json` |
 | `LOGGING__FILE` | `logging.file` | Path | `/data/ha_boss.log` |
 | `LOGGING__MAX_SIZE_MB` | `logging.max_size_mb` | integer | `10` |
@@ -788,8 +798,8 @@ services:
       - HA_URL=${HA_URL}
       - HA_TOKEN=${HA_TOKEN}
 
-      # Optional overrides
-      - LOG_LEVEL=INFO
+      # Optional (used only when config.yaml leaves these unset)
+      - LOGGING__LEVEL=INFO
       - MODE=production
     volumes:
       - ./config:/config:ro  # Read-only config
