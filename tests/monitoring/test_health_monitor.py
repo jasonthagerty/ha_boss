@@ -4,9 +4,10 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy import select
 
 from ha_boss.core.config import Config, HomeAssistantConfig, MonitoringConfig
-from ha_boss.core.database import Database
+from ha_boss.core.database import Database, HealthEvent, init_database
 from ha_boss.core.exceptions import DatabaseError
 from ha_boss.discovery.integration_classifier import IntegrationClassifier
 from ha_boss.monitoring.health_monitor import (
@@ -44,7 +45,6 @@ async def mock_database() -> Database:
 async def mock_state_tracker() -> StateTracker:
     """Create a mock state tracker."""
     tracker = MagicMock(spec=StateTracker)
-    tracker.instance_id = "default"
     tracker.entity_discovery = None  # discovery off unless a test opts in
     tracker.get_all_states = AsyncMock(return_value={})
     tracker.get_state = AsyncMock(return_value=None)
@@ -978,10 +978,10 @@ class TestRecoveryNotifiesService:
             Config(home_assistant={"url": "http://localhost:8123", "token": "test_token"})
         )
         escalation = AsyncMock()
-        service.escalation_managers["default"] = escalation
+        service.escalation_manager = escalation
 
         async def on_issue(issue: HealthIssue) -> None:
-            await service._on_health_issue("default", issue)
+            await service._on_health_issue(issue)
 
         health_monitor.on_issue_detected = on_issue
 
@@ -1206,3 +1206,23 @@ class TestReportRacingEviction:
         await health_monitor._handle_detected_issue(state, "unavailable")
 
         assert "sensor.here" in health_monitor._reported_issues
+
+
+@pytest.mark.asyncio
+async def test_health_events_persisted_under_legacy_instance_id(
+    tmp_path, mock_config: Config, mock_state_tracker: StateTracker
+) -> None:
+    """Health events keep the instance_id existing rows have ("default")."""
+    db = await init_database(tmp_path / "test.db")
+    try:
+        monitor = HealthMonitor(mock_config, db, mock_state_tracker)
+        await monitor._persist_health_event(
+            HealthIssue(
+                entity_id="sensor.test", issue_type="unavailable", detected_at=datetime.now(UTC)
+            )
+        )
+        async with db.async_session() as session:
+            rows = (await session.execute(select(HealthEvent.instance_id))).scalars().all()
+        assert rows == ["default"]
+    finally:
+        await db.close()

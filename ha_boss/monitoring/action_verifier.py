@@ -138,7 +138,6 @@ class ActionVerifier:
         ha_client: Home Assistant REST client used to fetch live entity state.
         notification_manager: Manager for sending WARNING notifications.
         config: HA Boss configuration (reads ``monitoring.action_verification``).
-        instance_id: Unique identifier for the Home Assistant instance.
     """
 
     def __init__(
@@ -146,7 +145,6 @@ class ActionVerifier:
         ha_client: HomeAssistantClient,
         notification_manager: NotificationManager,
         config: Config,
-        instance_id: str,
     ) -> None:
         """Initialise the verifier.
 
@@ -154,12 +152,10 @@ class ActionVerifier:
             ha_client: Home Assistant REST/WebSocket client.
             notification_manager: Notification manager for sending failure alerts.
             config: HA Boss configuration.
-            instance_id: Unique identifier for the Home Assistant instance.
         """
         self.ha_client = ha_client
         self.notification_manager = notification_manager
         self.config = config
-        self.instance_id = instance_id
 
         self._av_cfg = config.monitoring.action_verification
 
@@ -187,8 +183,7 @@ class ActionVerifier:
         if raw_entity_id is None:
             # device_id / area_id only — out of v1 scope
             logger.debug(
-                f"[{self.instance_id}] action_verifier: no entity_id in service_data for "
-                f"{domain}.{service}, skipping"
+                "action_verifier: no entity_id in service_data for " f"{domain}.{service}, skipping"
             )
             return
 
@@ -200,7 +195,7 @@ class ActionVerifier:
             expected = _resolve_expected_state(domain, service, entity_id)
             if expected is None:
                 logger.debug(
-                    f"[{self.instance_id}] action_verifier: no expected state for "
+                    "action_verifier: no expected state for "
                     f"{domain}.{service} on {entity_id}, skipping"
                 )
                 continue
@@ -217,7 +212,7 @@ class ActionVerifier:
                 except asyncio.CancelledError:
                     pass
         self._pending.clear()
-        logger.debug(f"[{self.instance_id}] action_verifier: all pending checks cancelled")
+        logger.debug("action_verifier: all pending checks cancelled")
 
     # ------------------------------------------------------------------
     # Private helpers
@@ -243,19 +238,17 @@ class ActionVerifier:
         """
         existing = self._pending.get(entity_id)
         if existing and not existing.done():
-            logger.debug(
-                f"[{self.instance_id}] action_verifier: superseding pending check for {entity_id}"
-            )
+            logger.debug(f"action_verifier: superseding pending check for {entity_id}")
             existing.cancel()
 
         task = asyncio.create_task(
             self._verify(entity_id, expected, domain, service),
-            name=f"action_verify_{self.instance_id}_{entity_id}",
+            name=f"action_verify_{entity_id}",
         )
         self._pending[entity_id] = task
 
         logger.debug(
-            f"[{self.instance_id}] action_verifier: scheduled check for {entity_id} "
+            f"action_verifier: scheduled check for {entity_id} "
             f"(expected={expected!r}) in {self._av_cfg.delay_seconds}s"
         )
 
@@ -282,16 +275,12 @@ class ActionVerifier:
                 state_data = await self.ha_client.get_state(entity_id)
                 actual = state_data.get("state", "unknown")
             except Exception as exc:
-                logger.warning(
-                    f"[{self.instance_id}] action_verifier: failed to fetch state for "
-                    f"{entity_id}: {exc}"
-                )
+                logger.warning(f"action_verifier: failed to fetch state for {entity_id}: {exc}")
                 return
 
             if actual == expected:
                 logger.debug(
-                    f"[{self.instance_id}] action_verifier: {entity_id} reached expected "
-                    f"state {expected!r} — OK"
+                    f"action_verifier: {entity_id} reached expected state {expected!r} — OK"
                 )
                 return
 
@@ -304,14 +293,14 @@ class ActionVerifier:
                 and self.config.monitoring.is_unavailable_expected(entity_id)
             ):
                 logger.debug(
-                    f"[{self.instance_id}] action_verifier: {entity_id} is 'unavailable' after "
+                    f"action_verifier: {entity_id} is 'unavailable' after "
                     f"turn_off — accepted as expected powered-off state (unavailable_ok)"
                 )
                 return
 
             # State mismatch — send WARNING notification
             logger.warning(
-                f"[{self.instance_id}] action_verifier: {entity_id} did NOT reach expected "
+                f"action_verifier: {entity_id} did NOT reach expected "
                 f"state {expected!r} (actual={actual!r}) after {self._av_cfg.delay_seconds}s"
             )
 
@@ -332,9 +321,7 @@ class ActionVerifier:
             await self.notification_manager.notify(context)
 
         except asyncio.CancelledError:
-            logger.debug(
-                f"[{self.instance_id}] action_verifier: check for {entity_id} was superseded"
-            )
+            logger.debug(f"action_verifier: check for {entity_id} was superseded")
             raise
         finally:
             # Only clear our own slot. A superseding command may have already

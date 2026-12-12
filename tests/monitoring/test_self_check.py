@@ -47,7 +47,7 @@ async def test_all_good_no_problems_and_dismisses_prior_warning():
     client = _ha_client(services=["mobile_app_phone"])
     manager = _notification_manager()
 
-    problems = await run_self_check(config, client, manager, "default")
+    problems = await run_self_check(config, client, manager)
 
     assert problems == []
     manager.notify.assert_not_awaited()
@@ -61,7 +61,7 @@ async def test_mobile_disabled_while_alerting_enabled_is_flagged():
     client = _ha_client()
     manager = _notification_manager()
 
-    problems = await run_self_check(config, client, manager, "default")
+    problems = await run_self_check(config, client, manager)
 
     assert len(problems) == 1
     assert "Mobile push is disabled" in problems[0]
@@ -84,7 +84,7 @@ async def test_configured_service_missing_from_registry_is_flagged():
     client = _ha_client(services=["mobile_app_phone"])
     manager = _notification_manager()
 
-    problems = await run_self_check(config, client, manager, "default")
+    problems = await run_self_check(config, client, manager)
 
     assert len(problems) == 1
     assert "notify.mobile_app_ghost" in problems[0]
@@ -101,7 +101,7 @@ async def test_registry_fetch_failure_is_flagged_not_raised():
     client.get_services.side_effect = Exception("boom")
     manager = _notification_manager()
 
-    problems = await run_self_check(config, client, manager, "default")
+    problems = await run_self_check(config, client, manager)
 
     assert len(problems) == 1
     assert "service registry" in problems[0]
@@ -117,7 +117,7 @@ async def test_heartbeat_target_missing_is_flagged():
     client = _ha_client(services=["mobile_app_phone"], state_exists=False)
     manager = _notification_manager()
 
-    problems = await run_self_check(config, client, manager, "default")
+    problems = await run_self_check(config, client, manager)
 
     assert len(problems) == 1
     assert "input_datetime.ha_boss_heartbeat" in problems[0]
@@ -133,7 +133,7 @@ async def test_heartbeat_target_present_passes():
     client = _ha_client(services=["mobile_app_phone"], state_exists=True)
     manager = _notification_manager()
 
-    problems = await run_self_check(config, client, manager, "default")
+    problems = await run_self_check(config, client, manager)
 
     assert problems == []
     client.get_state.assert_awaited_once_with("input_datetime.ha_boss_heartbeat")

@@ -47,7 +47,6 @@ async def run_self_check(
     config: Config,
     ha_client: HomeAssistantClient,
     notification_manager: NotificationManager,
-    instance_id: str,
 ) -> list[str]:
     """Validate the alerting pipeline; notify (HA + CLI) about any problems.
 
@@ -62,7 +61,6 @@ async def run_self_check(
         config: HA Boss configuration
         ha_client: Home Assistant API client
         notification_manager: Manager used to raise/dismiss the warning
-        instance_id: Home Assistant instance identifier (for logging)
 
     Returns:
         List of human-readable problem descriptions (empty = all good).
@@ -113,14 +111,14 @@ async def run_self_check(
 
     if problems:
         for problem in problems:
-            logger.warning(f"[{instance_id}] Self-check: {problem}")
+            logger.warning(f"Self-check: {problem}")
         # HA + CLI only: mobile may be exactly what is broken.
         await notification_manager.notify(
             context,
             channels=[NotificationChannel.CLI, NotificationChannel.HOME_ASSISTANT],
         )
     else:
-        logger.info(f"[{instance_id}] ✓ Self-check passed: notification pipeline OK")
+        logger.info("✓ Self-check passed: notification pipeline OK")
         await notification_manager.dismiss(notification_manager.notification_id_for(context))
 
     return problems

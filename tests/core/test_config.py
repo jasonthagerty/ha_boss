@@ -34,11 +34,8 @@ def test_config_defaults():
 
     config = Config(**config_data)
 
-    # Legacy url/token should be converted to instances
-    assert len(config.home_assistant.instances) == 1
-    assert config.home_assistant.instances[0].url == "http://homeassistant.local:8123"
-    assert config.home_assistant.instances[0].token == "test_token_123"
-    assert config.home_assistant.instances[0].instance_id == "default"
+    assert config.home_assistant.url == "http://homeassistant.local:8123"
+    assert config.home_assistant.token == "test_token_123"
     assert config.mode == "production"
     assert config.monitoring.grace_period_seconds == 300
     assert config.is_dry_run is False
@@ -54,31 +51,24 @@ def test_config_url_trailing_slash():
     }
 
     config = Config(**config_data)
-    assert config.home_assistant.instances[0].url == "http://homeassistant.local:8123"
+    assert config.home_assistant.url == "http://homeassistant.local:8123"
 
 
 def test_config_placeholder_token_ignored():
-    """Test that placeholder token results in empty instances list.
-
-    When env var placeholders aren't substituted, they're treated as
-    unset - allowing instances to be configured via the dashboard instead.
-    """
+    """An unsubstituted env var placeholder is treated as unset."""
     config = Config(
         home_assistant={
             "url": "http://homeassistant.local:8123",
             "token": "${HA_TOKEN}",  # Not substituted - will be ignored
         }
     )
-    # Placeholder token is ignored, resulting in empty instances
-    # (both url AND token must be valid to create an instance)
-    assert config.home_assistant.instances == []
     # URL is valid so it's kept, token placeholder is cleared
     assert config.home_assistant.url == "http://homeassistant.local:8123"
     assert config.home_assistant.token is None
 
 
 def test_config_both_placeholders_ignored():
-    """Test that both placeholders result in empty instances list."""
+    """Test that both placeholders are treated as unset."""
     config = Config(
         home_assistant={
             "url": "${HA_URL}",
@@ -86,7 +76,6 @@ def test_config_both_placeholders_ignored():
         }
     )
     # Both are placeholders, so both get cleared
-    assert config.home_assistant.instances == []
     assert config.home_assistant.url is None
     assert config.home_assistant.token is None
 
@@ -131,7 +120,7 @@ def test_load_config_success(tmp_path):
 
     config = load_config(config_file)
 
-    assert config.home_assistant.instances[0].url == "http://homeassistant.local:8123"
+    assert config.home_assistant.url == "http://homeassistant.local:8123"
     assert config.mode == "testing"
 
 
@@ -154,8 +143,8 @@ def test_load_config_env_substitution(tmp_path):
     ):
         config = load_config(config_file)
 
-        assert config.home_assistant.instances[0].url == "http://test:8123"
-        assert config.home_assistant.instances[0].token == "env_token"
+        assert config.home_assistant.url == "http://test:8123"
+        assert config.home_assistant.token == "env_token"
 
 
 def _mobile_push_config(tmp_path):
@@ -430,8 +419,59 @@ def test_removed_key_via_env_var_tolerated(tmp_path, monkeypatch, caplog):
     assert any("notifications.ha_service" in w for w in warnings)
 
 
-def test_removed_instance_key_loads_with_one_warning(tmp_path, caplog):
-    """bridge_enabled inside home_assistant.instances[] is dropped with a single warning."""
+# --- Legacy home_assistant.instances ---------------------------------------------
+# Multi-instance support was removed: one instance is still accepted (deprecated),
+# several are rejected.
+
+
+def _instances_warnings(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if "home_assistant.instances" in r.getMessage()]
+
+
+def test_single_legacy_instance_is_accepted_with_one_warning(tmp_path, caplog):
+    """One instances entry supplies url/token; its other keys are dropped with a warning."""
+    entry = {
+        "instance_id": "home",
+        "url": "http://a:8123/",
+        "token": "t1",
+        "bridge_enabled": True,
+    }
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text(yaml.dump({"home_assistant": {"instances": [entry]}}))
+
+    with caplog.at_level("WARNING", logger="ha_boss.core.config"):
+        config = load_config(config_file)
+        load_config(config_file)  # warned once per process
+
+    assert (config.home_assistant.url, config.home_assistant.token) == ("http://a:8123", "t1")
+    assert not hasattr(config.home_assistant, "instances")
+    warnings = _instances_warnings(caplog)
+    assert len(warnings) == 1
+    assert "deprecated" in warnings[0]
+    assert "home_assistant.url and home_assistant.token" in warnings[0]
+    assert "Ignored: bridge_enabled, instance_id." in warnings[0]
+
+
+def test_single_legacy_instance_resolves_placeholders(tmp_path, clean_env):
+    """${VAR} placeholders in the entry resolve; unset ones are treated as unset."""
+    clean_env.setenv("HA_URL", "http://ha.lan:8123")
+    config_file = _write_config(
+        tmp_path,
+        {
+            "home_assistant": {
+                "url": "${UNSET_URL}",
+                "instances": [{"instance_id": "x", "url": "${HA_URL}", "token": "${HA_TOKEN}"}],
+            }
+        },
+    )
+
+    ha = load_config(config_file).home_assistant
+
+    assert (ha.url, ha.token) == ("http://ha.lan:8123", None)
+
+
+def test_multiple_legacy_instances_are_rejected(tmp_path):
+    """Several instances fail validation, pointing at one container per Home Assistant."""
     config_file = tmp_path / "config.yaml"
     config_file.write_text(
         yaml.dump(
@@ -439,32 +479,62 @@ def test_removed_instance_key_loads_with_one_warning(tmp_path, caplog):
                 "home_assistant": {
                     "instances": [
                         {"instance_id": "home", "url": "http://a:8123", "token": "t1"},
-                        {
-                            "instance_id": "cabin",
-                            "url": "http://b:8123",
-                            "token": "t2",
-                            "bridge_enabled": False,
-                        },
-                        {
-                            "instance_id": "parents",
-                            "url": "http://c:8123",
-                            "token": "t3",
-                            "bridge_enabled": True,
-                        },
+                        {"instance_id": "cabin", "url": "http://b:8123", "token": "t2"},
                     ]
                 }
             }
         )
     )
 
-    with caplog.at_level("WARNING", logger="ha_boss.core.config"):
-        config = load_config(config_file)
+    with pytest.raises(ConfigurationError) as exc_info:
+        load_config(config_file)
 
-    assert [i.instance_id for i in config.home_assistant.instances] == ["home", "cabin", "parents"]
-    assert not hasattr(config.home_assistant.instances[1], "bridge_enabled")
-    warnings = _removed_key_warnings(caplog)
-    assert len(warnings) == 1
-    assert "Config key home_assistant.instances[].bridge_enabled " in warnings[0]
+    message = str(exc_info.value)
+    assert "multi-instance support was removed" in message
+    assert "one HA Boss container per Home Assistant" in message
+
+
+@pytest.mark.parametrize(
+    "top_level",
+    [{"url": "http://a:8123"}, {"token": "t"}, {"url": "http://a:8123", "token": "t"}],
+)
+def test_url_token_and_legacy_instances_together_are_rejected(top_level):
+    """url/token plus a non-empty instances list is ambiguous: fail clearly."""
+    with pytest.raises(ValueError, match="Both home_assistant.url/token and"):
+        HomeAssistantConfig(
+            **top_level, instances=[{"instance_id": "x", "url": "http://b:8123", "token": "u"}]
+        )
+
+
+def test_legacy_instance_without_url_or_token_is_rejected():
+    with pytest.raises(ValueError, match=r"instances\[0\] must have url and token"):
+        HomeAssistantConfig(instances=[{"instance_id": "x", "url": "http://b:8123"}])
+
+
+def test_empty_legacy_instances_is_ignored_with_warning(caplog):
+    with caplog.at_level("WARNING", logger="ha_boss.core.config"):
+        ha = HomeAssistantConfig(url="http://a:8123", token="t", instances=[])
+
+    assert (ha.url, ha.token) == ("http://a:8123", "t")
+    assert len(_instances_warnings(caplog)) == 1
+
+
+def test_require_connection():
+    assert HomeAssistantConfig(url="http://a:8123", token="t").require_connection() == (
+        "http://a:8123",
+        "t",
+    )
+    with pytest.raises(ConfigurationError, match="home_assistant.url"):
+        HomeAssistantConfig(url="${HA_URL}", token="t").require_connection()
+
+
+def test_helper_entity_defaults_are_unchanged():
+    """Helpers users created in Home Assistant are found by these default ids."""
+    config = Config(home_assistant={"url": "http://a:8123", "token": "t"})
+
+    assert config.heartbeat.entity_id == "input_datetime.ha_boss_heartbeat"
+    assert config.self_test.request_entity_id == "input_boolean.ha_boss_selftest_request"
+    assert config.self_test.result_entity_id == "input_text.ha_boss_selftest_result"
 
 
 @pytest.mark.parametrize(
@@ -562,9 +632,7 @@ def test_bare_env_vars_do_not_leak_into_sections(tmp_path, clean_env, sections):
     assert config.heartbeat.interval_seconds == 300
     assert config.websocket.max_reconnect_delay_seconds == 300
     assert config.notifications.on_issue_detected is True
-    assert [(i.url, i.token) for i in config.home_assistant.instances] == [
-        ("http://ha:8123", "tok")
-    ]
+    assert (config.home_assistant.url, config.home_assistant.token) == ("http://ha:8123", "tok")
 
 
 def test_sections_constructed_directly_ignore_env(monkeypatch):
@@ -576,7 +644,8 @@ def test_sections_constructed_directly_ignore_env(monkeypatch):
     assert DatabaseConfig().retention_days == 30
     assert RESTConfig().timeout_seconds == 10
     assert LoggingConfig().level == "INFO"
-    assert HomeAssistantConfig().instances == []
+    assert HomeAssistantConfig().url is None
+    assert HomeAssistantConfig().token is None
 
 
 def test_ha_url_and_token_placeholders(tmp_path, clean_env):
@@ -587,9 +656,9 @@ def test_ha_url_and_token_placeholders(tmp_path, clean_env):
         tmp_path, {"home_assistant": {"url": "${HA_URL}", "token": "${HA_TOKEN}"}}
     )
 
-    instance = load_config(config_file).home_assistant.instances[0]
+    ha = load_config(config_file).home_assistant
 
-    assert (instance.url, instance.token) == ("http://ha.lan:8123", "env_token")
+    assert (ha.url, ha.token) == ("http://ha.lan:8123", "env_token")
 
 
 def test_home_assistant_nested_env_vars(tmp_path, clean_env):
@@ -598,9 +667,9 @@ def test_home_assistant_nested_env_vars(tmp_path, clean_env):
     clean_env.setenv("HOME_ASSISTANT__TOKEN", "nested_token")
     config_file = _write_config(tmp_path, {"mode": "production"})
 
-    instance = load_config(config_file).home_assistant.instances[0]
+    ha = load_config(config_file).home_assistant
 
-    assert (instance.url, instance.token) == ("http://nested:8123", "nested_token")
+    assert (ha.url, ha.token) == ("http://nested:8123", "nested_token")
 
 
 def test_mode_env_var(tmp_path, clean_env):

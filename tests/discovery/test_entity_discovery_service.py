@@ -12,7 +12,13 @@ import pytest
 from sqlalchemy import select
 
 from ha_boss.core.config import Config
-from ha_boss.core.database import AutomationEntity, DiscoveryRefresh, ScriptEntity, init_database
+from ha_boss.core.database import (
+    INSTANCE_ID,
+    AutomationEntity,
+    DiscoveryRefresh,
+    ScriptEntity,
+    init_database,
+)
 from ha_boss.core.exceptions import HomeAssistantNotReadyError
 from ha_boss.discovery.entity_discovery import EntityDiscoveryService
 
@@ -27,7 +33,6 @@ def config() -> Config:
 def ha_client() -> MagicMock:
     """Mock HA client with async API methods."""
     client = MagicMock()
-    client.instance_id = "default"
     client.get_states = AsyncMock(return_value=[])
     client.get_config = AsyncMock(return_value={"state": "RUNNING"})
     client.get_automation_config = AsyncMock()
@@ -292,7 +297,7 @@ async def test_include_picks_up_new_matching_entities_on_refresh(tmp_path, ha_cl
         await db.close()
 
 
-async def _related(db, table, instance_id: str = "default") -> set[str]:
+async def _related(db, table, instance_id: str = INSTANCE_ID) -> set[str]:
     async with db.async_session() as session:
         result = await session.execute(
             select(table.entity_id).where(table.instance_id == instance_id).distinct()
@@ -425,35 +430,37 @@ async def test_refresh_deferred_while_ha_is_starting(tmp_path, ha_client) -> Non
 
 
 @pytest.mark.asyncio
-async def test_instances_keep_separate_relationships(tmp_path, config, ha_client) -> None:
-    """Refreshing one instance must not delete or read another instance's rows."""
+async def test_rows_are_scoped_to_the_instance_id_constant(tmp_path, config, ha_client) -> None:
+    """Discovery reads and writes rows under INSTANCE_ID only.
+
+    Rows under another instance_id (left by a removed multi-instance config) are
+    neither monitored nor pruned.
+    """
     db = await init_database(tmp_path / "test.db")
     try:
+        async with db.async_session() as session:
+            session.add(
+                AutomationEntity(
+                    instance_id="upstairs",
+                    automation_id="automation.upstairs",
+                    entity_id="light.upstairs",
+                    relationship_type="trigger",
+                )
+            )
+            await session.commit()
         ha_client.get_states = AsyncMock(return_value=[AUTOMATION_STATE])
         ha_client.get_automation_config = AsyncMock(return_value=MODERN_AUTOMATION_CONFIG)
-        first = EntityDiscoveryService(ha_client, db, config)
+        service = EntityDiscoveryService(ha_client, db, config)
 
-        other_client = MagicMock()
-        other_client.instance_id = "upstairs"
-        other_client.get_config = AsyncMock(return_value={"state": "RUNNING"})
-        other_client.get_states = AsyncMock(
-            return_value=[
-                {"entity_id": "automation.upstairs", "state": "on", "attributes": {"id": "up"}}
-            ]
-        )
-        other_client.get_automation_config = AsyncMock(
-            return_value={"triggers": [{"trigger": "state", "entity_id": "light.upstairs"}]}
-        )
-        other_client.get_entity_registry = AsyncMock(return_value=[])
-        second = EntityDiscoveryService(other_client, db, config)
+        await service.discover_and_refresh(trigger_type="startup")
+        await service.discover_and_refresh(trigger_type="periodic")
 
-        await first.discover_and_refresh(trigger_type="startup")
-        await second.discover_and_refresh(trigger_type="startup")
-        await first.discover_and_refresh(trigger_type="periodic")
-
-        assert first.get_monitored_entities() == MODERN_AUTOMATION_ENTITIES
-        assert second.get_monitored_entities() == {"light.upstairs"}
+        assert service.get_monitored_entities() == MODERN_AUTOMATION_ENTITIES
+        assert await _related(db, AutomationEntity, INSTANCE_ID) == MODERN_AUTOMATION_ENTITIES
         assert await _related(db, AutomationEntity, "upstairs") == {"light.upstairs"}
+        async with db.async_session() as session:
+            result = await session.execute(select(DiscoveryRefresh.instance_id))
+            assert {row[0] for row in result.all()} == {INSTANCE_ID}
     finally:
         await db.close()
 

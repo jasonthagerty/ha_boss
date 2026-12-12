@@ -58,7 +58,6 @@ async def _seed_discovery(
     async with db.async_session() as session:
         session.add(
             DiscoveryRefresh(
-                instance_id="default",
                 trigger_type="periodic",
                 trigger_source="test",
                 automations_found=automations_found,
@@ -73,7 +72,6 @@ async def _seed_discovery(
         for i in range(automation_refs):
             session.add(
                 AutomationEntity(
-                    instance_id="default",
                     automation_id=f"automation.test_{i}",
                     entity_id=f"light.test_{i}",
                     relationship_type="action",
@@ -83,7 +81,6 @@ async def _seed_discovery(
         for i in range(scene_refs):
             session.add(
                 SceneEntity(
-                    instance_id="default",
                     scene_id="scene.test",
                     entity_id=f"switch.test_{i}",
                     discovered_at=datetime.now(UTC),
@@ -99,7 +96,6 @@ def _make_selftest(config, ha_client, db, notification_manager, ws_client) -> De
         database=db,
         notification_manager=notification_manager,
         websocket_client=ws_client,
-        instance_id="default",
     )
 
 

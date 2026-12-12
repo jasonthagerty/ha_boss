@@ -12,6 +12,7 @@ from sqlalchemy import delete, select
 
 from ha_boss.core.config import Config
 from ha_boss.core.database import (
+    INSTANCE_ID,
     Automation,
     AutomationEntity,
     Database,
@@ -418,13 +419,11 @@ class EntityDiscoveryService:
         # Extract entity references
         entity_refs = EntityExtractor.extract_from_automation(config)
 
-        instance_id = self.ha_client.instance_id
-
         async with self.database.async_session() as session:
             # Query for existing automation by unique key (instance_id, entity_id)
             result = await session.execute(
                 select(Automation).where(
-                    Automation.instance_id == instance_id,
+                    Automation.instance_id == INSTANCE_ID,
                     Automation.entity_id == entity_id,
                 )
             )
@@ -433,7 +432,7 @@ class EntityDiscoveryService:
             # Replace this automation's relationships with the freshly extracted ones
             await session.execute(
                 delete(AutomationEntity).where(
-                    AutomationEntity.instance_id == instance_id,
+                    AutomationEntity.instance_id == INSTANCE_ID,
                     AutomationEntity.automation_id == entity_id,
                 )
             )
@@ -454,7 +453,7 @@ class EntityDiscoveryService:
             else:
                 # Insert new record
                 automation = Automation(
-                    instance_id=instance_id,
+                    instance_id=INSTANCE_ID,
                     entity_id=entity_id,
                     friendly_name=attrs.get("friendly_name"),
                     state=state,
@@ -473,7 +472,7 @@ class EntityDiscoveryService:
                     # Query for existing relationship
                     rel_result = await session.execute(
                         select(AutomationEntity).where(
-                            AutomationEntity.instance_id == instance_id,
+                            AutomationEntity.instance_id == INSTANCE_ID,
                             AutomationEntity.automation_id == entity_id,
                             AutomationEntity.entity_id == entity_ref_id,
                             AutomationEntity.relationship_type == relationship_type,
@@ -483,7 +482,7 @@ class EntityDiscoveryService:
 
                     if not existing_rel:
                         relationship = AutomationEntity(
-                            instance_id=instance_id,
+                            instance_id=INSTANCE_ID,
                             automation_id=entity_id,
                             entity_id=entity_ref_id,
                             relationship_type=relationship_type,
@@ -535,13 +534,11 @@ class EntityDiscoveryService:
         # Extract entity references
         entity_refs = EntityExtractor.extract_from_scene(attrs)
 
-        instance_id = self.ha_client.instance_id
-
         async with self.database.async_session() as session:
             # Query for existing scene by unique key (instance_id, entity_id)
             result = await session.execute(
                 select(Scene).where(
-                    Scene.instance_id == instance_id,
+                    Scene.instance_id == INSTANCE_ID,
                     Scene.entity_id == entity_id,
                 )
             )
@@ -550,7 +547,7 @@ class EntityDiscoveryService:
             # Replace this scene's relationships with the freshly extracted ones
             await session.execute(
                 delete(SceneEntity).where(
-                    SceneEntity.instance_id == instance_id,
+                    SceneEntity.instance_id == INSTANCE_ID,
                     SceneEntity.scene_id == entity_id,
                 )
             )
@@ -563,7 +560,7 @@ class EntityDiscoveryService:
             else:
                 # Insert new record
                 scene = Scene(
-                    instance_id=instance_id,
+                    instance_id=INSTANCE_ID,
                     entity_id=entity_id,
                     friendly_name=attrs.get("friendly_name"),
                     entities_config=attrs.get("entities"),
@@ -577,7 +574,7 @@ class EntityDiscoveryService:
                 # Query for existing relationship
                 rel_result = await session.execute(
                     select(SceneEntity).where(
-                        SceneEntity.instance_id == instance_id,
+                        SceneEntity.instance_id == INSTANCE_ID,
                         SceneEntity.scene_id == entity_id,
                         SceneEntity.entity_id == entity_ref_id,
                     )
@@ -590,7 +587,7 @@ class EntityDiscoveryService:
                     existing_rel.attributes = context.get("config", {}).get("attributes")
                 else:
                     relationship = SceneEntity(
-                        instance_id=instance_id,
+                        instance_id=INSTANCE_ID,
                         scene_id=entity_id,
                         entity_id=entity_ref_id,
                         target_state=context.get("config", {}).get("state"),
@@ -649,7 +646,7 @@ class EntityDiscoveryService:
         item_ids: list[str],
         kind: str,
     ) -> None:
-        """Delete this instance's relationship rows for items not in ``item_ids``.
+        """Delete the relationship rows for items not in ``item_ids``.
 
         An empty ``item_ids`` while rows exist is treated as a glitch (a partial or
         empty state list) rather than every item having been deleted: pruning would
@@ -662,11 +659,10 @@ class EntityDiscoveryService:
             item_ids: Entity IDs of the automations/scenes/scripts HA reported
             kind: "automations", "scenes" or "scripts", for the log
         """
-        instance_id = self.ha_client.instance_id
         async with self.database.async_session() as session:
             if not item_ids:
                 result = await session.execute(
-                    select(table.id).where(table.instance_id == instance_id).limit(1)
+                    select(table.id).where(table.instance_id == INSTANCE_ID).limit(1)
                 )
                 if result.first() is not None:
                     logger.warning(
@@ -675,7 +671,7 @@ class EntityDiscoveryService:
                     )
                 return
             await session.execute(
-                delete(table).where(table.instance_id == instance_id, item_column.not_in(item_ids))
+                delete(table).where(table.instance_id == INSTANCE_ID, item_column.not_in(item_ids))
             )
             await session.commit()
 
@@ -717,13 +713,11 @@ class EntityDiscoveryService:
         # Extract entity references
         entity_refs = EntityExtractor.extract_from_script(config)
 
-        instance_id = self.ha_client.instance_id
-
         async with self.database.async_session() as session:
             # Query for existing script by unique key (instance_id, entity_id)
             result = await session.execute(
                 select(Script).where(
-                    Script.instance_id == instance_id,
+                    Script.instance_id == INSTANCE_ID,
                     Script.entity_id == entity_id,
                 )
             )
@@ -732,7 +726,7 @@ class EntityDiscoveryService:
             # Replace this script's relationships with the freshly extracted ones
             await session.execute(
                 delete(ScriptEntity).where(
-                    ScriptEntity.instance_id == instance_id,
+                    ScriptEntity.instance_id == INSTANCE_ID,
                     ScriptEntity.script_id == entity_id,
                 )
             )
@@ -746,7 +740,7 @@ class EntityDiscoveryService:
             else:
                 # Insert new record
                 script = Script(
-                    instance_id=instance_id,
+                    instance_id=INSTANCE_ID,
                     entity_id=entity_id,
                     friendly_name=attrs.get("friendly_name"),
                     mode=attrs.get("mode"),
@@ -761,7 +755,7 @@ class EntityDiscoveryService:
                 # Query for existing relationship (unique by instance_id, script_id, entity_id)
                 rel_result = await session.execute(
                     select(ScriptEntity).where(
-                        ScriptEntity.instance_id == instance_id,
+                        ScriptEntity.instance_id == INSTANCE_ID,
                         ScriptEntity.script_id == entity_id,
                         ScriptEntity.entity_id == entity_ref_id,
                     )
@@ -775,7 +769,7 @@ class EntityDiscoveryService:
                     existing_rel.context = context
                 else:
                     relationship = ScriptEntity(
-                        instance_id=instance_id,
+                        instance_id=INSTANCE_ID,
                         script_id=entity_id,
                         entity_id=entity_ref_id,
                         sequence_step=context.get("sequence_step"),
@@ -797,12 +791,11 @@ class EntityDiscoveryService:
         """
         # Get all auto-discovered entities from database
         auto_discovered: set[str] = set()
-        instance_id = self.ha_client.instance_id
 
         async with self.database.async_session() as session:
             for table in (AutomationEntity, SceneEntity, ScriptEntity):
                 result = await session.execute(
-                    select(table.entity_id).where(table.instance_id == instance_id).distinct()
+                    select(table.entity_id).where(table.instance_id == INSTANCE_ID).distinct()
                 )
                 auto_discovered.update(entity_id for (entity_id,) in result.all())
 
@@ -861,7 +854,7 @@ class EntityDiscoveryService:
         """
         async with self.database.async_session() as session:
             refresh = DiscoveryRefresh(
-                instance_id=self.ha_client.instance_id,
+                instance_id=INSTANCE_ID,
                 trigger_type=trigger_type,
                 trigger_source=trigger_source,
                 automations_found=stats["automations_found"],

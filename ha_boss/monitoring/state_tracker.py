@@ -52,7 +52,6 @@ class StateTracker:
 
     def __init__(
         self,
-        instance_id: str,
         entity_discovery: "EntityDiscoveryService | None" = None,
         on_state_updated: (
             Callable[[EntityState, EntityState | None], Coroutine[Any, Any, None]] | None
@@ -61,11 +60,9 @@ class StateTracker:
         """Initialize state tracker.
 
         Args:
-            instance_id: Home Assistant instance identifier
             entity_discovery: Optional entity discovery service for filtering
             on_state_updated: Optional callback for state changes (new_state, old_state)
         """
-        self.instance_id = instance_id
         self.entity_discovery = entity_discovery
         self.on_state_updated = on_state_updated
 
@@ -310,7 +307,6 @@ class StateTracker:
 
 
 async def create_state_tracker(
-    instance_id: str,
     initial_states: list[dict[str, Any]],
     on_state_updated: (
         Callable[[EntityState, EntityState | None], Coroutine[Any, Any, None]] | None
@@ -319,13 +315,12 @@ async def create_state_tracker(
     """Create and initialize a state tracker.
 
     Args:
-        instance_id: Home Assistant instance identifier
         initial_states: Initial state snapshot from Home Assistant
         on_state_updated: Optional callback for state changes
 
     Returns:
         Initialized state tracker
     """
-    tracker = StateTracker(instance_id, on_state_updated=on_state_updated)
+    tracker = StateTracker(on_state_updated=on_state_updated)
     await tracker.initialize(initial_states)
     return tracker

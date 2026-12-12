@@ -66,7 +66,6 @@ class DeepSelfTest:
         database: Database,
         notification_manager: NotificationManager,
         websocket_client: WebSocketClient | None,
-        instance_id: str,
     ) -> None:
         """Initialize the deep self-test.
 
@@ -75,15 +74,13 @@ class DeepSelfTest:
             ha_client: Home Assistant REST client
             database: HA Boss database
             notification_manager: Manager used for verdict notifications
-            websocket_client: The instance's WebSocket client (None in tests)
-            instance_id: Home Assistant instance identifier
+            websocket_client: The WebSocket client (None in tests)
         """
         self.config = config
         self.ha_client = ha_client
         self.database = database
         self.notification_manager = notification_manager
         self.websocket_client = websocket_client
-        self.instance_id = instance_id
         self._running = False
 
     async def run(self, trigger: str) -> list[str]:
@@ -97,7 +94,7 @@ class DeepSelfTest:
             List of human-readable problem descriptions (empty = PASS).
         """
         if self._running:
-            logger.info(f"[{self.instance_id}] Deep self-test already running; skipping")
+            logger.info("Deep self-test already running; skipping")
             return []
         self._running = True
         try:
@@ -106,7 +103,7 @@ class DeepSelfTest:
             self._running = False
 
     async def _run(self, trigger: str) -> list[str]:
-        logger.info(f"[{self.instance_id}] Deep self-test starting (trigger={trigger})")
+        logger.info(f"Deep self-test starting (trigger={trigger})")
         problems: list[str] = []
         ha_version: str | None = None
 
@@ -127,9 +124,7 @@ class DeepSelfTest:
         # Notification pipeline (raises/dismisses its own stable-id notification)
         try:
             problems.extend(
-                await run_self_check(
-                    self.config, self.ha_client, self.notification_manager, self.instance_id
-                )
+                await run_self_check(self.config, self.ha_client, self.notification_manager)
             )
         except Exception as e:
             problems.append(f"Notification pipeline self-check crashed: {e}")
@@ -141,9 +136,9 @@ class DeepSelfTest:
 
         if problems:
             for problem in problems:
-                logger.warning(f"[{self.instance_id}] Deep self-test: {problem}")
+                logger.warning(f"Deep self-test: {problem}")
         else:
-            logger.info(f"[{self.instance_id}] ✓ Deep self-test passed (trigger={trigger})")
+            logger.info(f"✓ Deep self-test passed (trigger={trigger})")
         return problems
 
     async def _check_discovery_integrity(self) -> list[str]:
@@ -198,7 +193,7 @@ class DeepSelfTest:
             )
         except Exception as e:
             logger.warning(
-                f"[{self.instance_id}] Could not write self-test verdict to "
+                "Could not write self-test verdict to "
                 f"{self.config.self_test.result_entity_id}: {e}"
             )
 
@@ -211,10 +206,7 @@ class DeepSelfTest:
                 {"entity_id": self.config.self_test.request_entity_id},
             )
         except Exception as e:
-            logger.warning(
-                f"[{self.instance_id}] Could not reset "
-                f"{self.config.self_test.request_entity_id}: {e}"
-            )
+            logger.warning(f"Could not reset {self.config.self_test.request_entity_id}: {e}")
 
     async def _notify(self, problems: list[str], ha_version: str | None, trigger: str) -> None:
         """Raise a WARNING on failure; INFO on a version-change pass; dismiss when clean."""
@@ -243,7 +235,7 @@ class DeepSelfTest:
                     self.notification_manager.notification_id_for(context)
                 )
         except Exception as e:
-            logger.error(f"[{self.instance_id}] Self-test notification failed: {e}", exc_info=True)
+            logger.error(f"Self-test notification failed: {e}", exc_info=True)
 
     async def check_version_change(self, ha_version: str | None) -> bool:
         """Persist the observed HA version; run the self-test when it changed.
@@ -285,7 +277,7 @@ class DeepSelfTest:
 
         if previous is not None and previous != ha_version:
             logger.info(
-                f"[{self.instance_id}] Home Assistant version changed "
+                "Home Assistant version changed "
                 f"{previous} → {ha_version}; running deep self-test"
             )
             await self.run(trigger="version_change")

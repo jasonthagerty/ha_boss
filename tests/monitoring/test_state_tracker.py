@@ -17,7 +17,7 @@ from ha_boss.monitoring.state_tracker import (
 @pytest.fixture
 async def state_tracker() -> StateTracker:
     """Create a state tracker instance."""
-    return StateTracker("default")
+    return StateTracker()
 
 
 @pytest.fixture
@@ -335,7 +335,7 @@ class TestCreateStateTracker:
     @pytest.mark.asyncio
     async def test_create_state_tracker(self, sample_states: list[dict]) -> None:
         """Test creating and initializing state tracker."""
-        tracker = await create_state_tracker("default", sample_states)
+        tracker = await create_state_tracker(sample_states)
 
         assert isinstance(tracker, StateTracker)
         states = await tracker.get_all_states()
@@ -346,7 +346,7 @@ class TestCreateStateTracker:
         """Test creating state tracker with callback."""
         callback = AsyncMock()
 
-        tracker = await create_state_tracker("default", [], on_state_updated=callback)
+        tracker = await create_state_tracker([], on_state_updated=callback)
 
         assert tracker.on_state_updated == callback
 
@@ -359,9 +359,7 @@ class TestRefreshMonitoredSet:
         discovery = MagicMock()
         discovery.get_monitored_entities = MagicMock(side_effect=lambda: set(monitored))
         discovery.is_entity_monitored = MagicMock(side_effect=lambda eid: eid in monitored)
-        return StateTracker(
-            "default", entity_discovery=discovery, on_state_updated=on_state_updated
-        )
+        return StateTracker(entity_discovery=discovery, on_state_updated=on_state_updated)
 
     @staticmethod
     def _rest(entity_id: str, state: str) -> dict[str, Any]:

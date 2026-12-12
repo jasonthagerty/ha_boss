@@ -66,129 +66,99 @@ class ConfigSection(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_default=True)
 
 
-class HomeAssistantInstance(RemovedKeysMixin, BaseModel):
-    """Configuration for a single Home Assistant instance."""
-
-    CONFIG_PATH: ClassVar[str] = "home_assistant.instances[]"
-    REMOVED_KEYS: ClassVar[dict[str, str]] = {"bridge_enabled": "had no effect"}
-
-    instance_id: str = Field(..., description="Unique identifier for this HA instance")
-    url: str = Field(..., description="Home Assistant instance URL")
-    token: str = Field(..., description="Long-lived access token")
-
-    @field_validator("url")
-    @classmethod
-    def validate_url(cls, v: str) -> str:
-        """Ensure URL doesn't end with trailing slash."""
-        return v.rstrip("/")
-
-    @field_validator("token")
-    @classmethod
-    def validate_token(cls, v: str) -> str:
-        """Ensure token is not empty."""
-        if not v or v.startswith("${"):
-            raise ValueError("Token is not set or is a placeholder")
-        return v
-
-    @field_validator("instance_id")
-    @classmethod
-    def validate_instance_id(cls, v: str) -> str:
-        """Ensure instance_id is valid."""
-        if not v or not v.strip():
-            raise ValueError("instance_id cannot be empty")
-        # Convert to safe identifier (no spaces, special chars)
-        return v.strip().replace(" ", "_").lower()
+def _is_set(value: Any) -> bool:
+    """Whether a config value is set: non-empty and not an unresolved ``${VAR}`` placeholder."""
+    if not value:
+        return False
+    return not (isinstance(value, str) and value.startswith("${") and value.endswith("}"))
 
 
 class HomeAssistantConfig(ConfigSection):
-    """Home Assistant connection configuration (supports single and multi-instance)."""
+    """Connection to the Home Assistant instance HA Boss monitors."""
 
-    # Legacy single-instance fields (deprecated but supported for backward compatibility)
-    url: str | None = Field(None, description="[DEPRECATED] Use instances instead")
-    token: str | None = Field(None, description="[DEPRECATED] Use instances instead")
+    url: str | None = Field(None, description="Home Assistant URL")
+    token: str | None = Field(None, description="Long-lived access token")
 
-    # New multi-instance field
-    instances: list[HomeAssistantInstance] = Field(
-        default_factory=list, description="List of Home Assistant instances to monitor"
-    )
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_single_legacy_instance(cls, data: Any) -> Any:
+        """Read url/token from the removed ``instances`` list when it has one entry.
 
-    @model_validator(mode="after")
-    def validate_instances(self) -> "HomeAssistantConfig":
-        """Convert legacy single-instance config to multi-instance format.
-
-        Note: Empty instances list is allowed - instances can be configured via
-        the dashboard and stored in the database. The service will load them
-        at startup.
+        Multi-instance support was removed. A config with a single instance still
+        loads (with a deprecation warning); several instances, or instances alongside
+        url/token, fail validation.
         """
-
-        # Helper to check if a value is a valid (not placeholder) string
-        def is_valid_value(v: str | None) -> bool:
-            if not v:
-                return False
-            # Reject environment variable placeholders that weren't substituted
-            if v.startswith("${") and v.endswith("}"):
-                return False
-            return True
-
-        # If legacy fields are set (and not placeholders) and instances is empty,
-        # convert to instances format
-        if is_valid_value(self.url) and is_valid_value(self.token) and not self.instances:
-            self.instances = [
-                HomeAssistantInstance(
-                    instance_id="default",
-                    url=self.url,  # type: ignore[arg-type]
-                    token=self.token,  # type: ignore[arg-type]
+        if not isinstance(data, dict) or "instances" not in data:
+            return data
+        data = dict(data)
+        instances = data.pop("instances")
+        path = "home_assistant.instances"
+        if not instances:
+            if path not in _warned_removed_keys:
+                _warned_removed_keys.add(path)
+                logger.warning(
+                    "Config key %s is deprecated and ignored. You can delete it from your "
+                    "config.",
+                    path,
                 )
-            ]
-            # Clear legacy fields after conversion
-            self.url = None
-            self.token = None
-        else:
-            # Clear placeholder values from legacy fields
-            if not is_valid_value(self.url):
-                self.url = None
-            if not is_valid_value(self.token):
-                self.token = None
+            return data
+        if not isinstance(instances, list):
+            raise ValueError(f"{path} must be a list")
+        if len(instances) > 1:
+            raise ValueError(
+                f"{path} lists {len(instances)} Home Assistant instances, but "
+                "multi-instance support was removed. Run one HA Boss container per Home "
+                "Assistant, each configured with home_assistant.url and home_assistant.token."
+            )
+        entry = instances[0]
+        if not isinstance(entry, dict) or "url" not in entry or "token" not in entry:
+            raise ValueError(f"{path}[0] must have url and token")
+        if _is_set(data.get("url")) or _is_set(data.get("token")):
+            raise ValueError(
+                f"Both home_assistant.url/token and {path} are set. {path} is deprecated: "
+                "keep url and token and delete instances."
+            )
+        if path not in _warned_removed_keys:
+            _warned_removed_keys.add(path)
+            ignored = sorted(key for key in entry if key not in ("url", "token"))
+            logger.warning(
+                "Config key %s is deprecated: HA Boss monitors a single Home Assistant. "
+                "Using its url and token; move them to home_assistant.url and "
+                "home_assistant.token and delete instances.%s",
+                path,
+                f" Ignored: {', '.join(ignored)}." if ignored else "",
+            )
+        data["url"] = entry["url"]
+        data["token"] = entry["token"]
+        return data
 
-        # Note: Empty instances list is now allowed - instances can be loaded
-        # from the database (dashboard-configured instances)
+    @field_validator("url", "token", mode="after")
+    @classmethod
+    def _unset_placeholders(cls, value: str | None) -> str | None:
+        """Treat empty values and unresolved ``${VAR}`` placeholders as unset."""
+        return value if _is_set(value) else None
 
-        # Validate unique instance IDs (if any instances are configured)
-        if self.instances:
-            instance_ids = [inst.instance_id for inst in self.instances]
-            if len(instance_ids) != len(set(instance_ids)):
-                raise ValueError(
-                    "Duplicate instance_id values found. Each instance must have a unique ID."
-                )
+    @field_validator("url", mode="after")
+    @classmethod
+    def _strip_trailing_slash(cls, value: str | None) -> str | None:
+        """Drop a trailing slash so API paths can be appended."""
+        return value.rstrip("/") if value else value
 
-        return self
-
-    def get_instance(self, instance_id: str) -> HomeAssistantInstance | None:
-        """Get instance configuration by ID.
-
-        Args:
-            instance_id: Instance identifier
+    def require_connection(self) -> tuple[str, str]:
+        """Return the Home Assistant URL and token.
 
         Returns:
-            Instance configuration or None if not found
-        """
-        for instance in self.instances:
-            if instance.instance_id == instance_id:
-                return instance
-        return None
-
-    def get_default_instance(self) -> HomeAssistantInstance:
-        """Get the default/first instance.
-
-        Returns:
-            First instance configuration
+            (url, token)
 
         Raises:
-            ValueError: If no instances configured
+            ConfigurationError: url or token is not set
         """
-        if not self.instances:
-            raise ValueError("No instances configured")
-        return self.instances[0]
+        if not self.url or not self.token:
+            raise ConfigurationError(
+                "Home Assistant connection is not configured: set home_assistant.url and "
+                "home_assistant.token (e.g. via the HA_URL and HA_TOKEN environment variables)"
+            )
+        return self.url, self.token
 
 
 class AutoDiscoveryConfig(ConfigSection):

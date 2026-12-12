@@ -296,7 +296,7 @@ class TestConfigValidateErrors:
 
         mock_load.return_value = mock_config
 
-        async def mock_create_client_auth_error(config, instance_id=None):
+        async def mock_create_client_auth_error(config):
             raise HomeAssistantAuthError("Invalid token")
 
         mock_client.side_effect = mock_create_client_auth_error
@@ -314,7 +314,7 @@ class TestConfigValidateErrors:
 
         mock_load.return_value = mock_config
 
-        async def mock_create_client_conn_error(config, instance_id=None):
+        async def mock_create_client_conn_error(config):
             raise HomeAssistantConnectionError("Cannot connect")
 
         mock_client.side_effect = mock_create_client_conn_error
@@ -344,7 +344,7 @@ class TestStatusCommandVariations:
         mock_ha_client.__aenter__ = AsyncMock(return_value=mock_ha_client)
         mock_ha_client.__aexit__ = AsyncMock(return_value=None)
 
-        async def mock_create_client(config, instance_id=None):
+        async def mock_create_client(config):
             return mock_ha_client
 
         mock_client.side_effect = mock_create_client
@@ -361,7 +361,7 @@ class TestStatusCommandVariations:
 
         mock_load.return_value = mock_config
 
-        async def mock_create_client_error(config, instance_id=None):
+        async def mock_create_client_error(config):
             raise HomeAssistantConnectionError("Cannot connect")
 
         mock_client.side_effect = mock_create_client_error

@@ -32,18 +32,15 @@ class IntegrationClassifier:
         self,
         ha_client: HomeAssistantClient,
         config: Config,
-        instance_id: str = "default",
     ) -> None:
         """Initialise the classifier.
 
         Args:
             ha_client: HA client used for the manifest / entity-registry WS calls.
             config: HA Boss configuration (reads ``monitoring.cloud_handling``).
-            instance_id: Home Assistant instance identifier.
         """
         self.ha_client = ha_client
         self.config = config
-        self.instance_id = instance_id
 
         # entity_id -> iot_class (e.g. "cloud_polling"); only populated entries kept
         self._entity_iot_class: dict[str, str] = {}
@@ -72,7 +69,7 @@ class IntegrationClassifier:
         except Exception as e:
             manifests = None
             logger.warning(
-                f"[{self.instance_id}] Failed to fetch integration manifests; "
+                "Failed to fetch integration manifests; "
                 f"keeping last-known iot_class values: {e}"
             )
 
@@ -105,7 +102,7 @@ class IntegrationClassifier:
         cloud_classes = set(self.config.monitoring.cloud_handling.iot_classes)
         cloud_count = sum(1 for c in entity_iot.values() if c in cloud_classes)
         logger.info(
-            f"[{self.instance_id}] Integration classifier: {len(entity_iot)} entities "
+            f"Integration classifier: {len(entity_iot)} entities "
             f"classified across {len(domain_iot)} integrations ({cloud_count} cloud)"
         )
 

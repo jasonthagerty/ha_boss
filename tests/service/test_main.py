@@ -1,9 +1,4 @@
-"""Tests for main service orchestration.
-
-Tests verify multi-instance service architecture with:
-- Per-instance component dicts (ha_clients, state_trackers, health_monitors, etc.)
-- Backward-compatible properties that access default instance
-"""
+"""Tests for main service orchestration."""
 
 import asyncio
 from datetime import UTC, datetime
@@ -12,7 +7,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from ha_boss.core.config import Config
+from ha_boss.core.config import Config, HomeAssistantConfig
+from ha_boss.core.exceptions import ConfigurationError
 from ha_boss.core.types import HealthIssue
 from ha_boss.monitoring.state_tracker import EntityState
 from ha_boss.service.main import HABossService, ServiceState
@@ -54,10 +50,10 @@ class TestHABossServiceInitialization:
         """Test that service can be created."""
         assert service.state == ServiceState.STOPPED
         assert service.database is None
-        # Component dicts should be empty before start()
-        assert service.ha_clients == {}
-        assert service.websocket_clients == {}
-        assert service.state_trackers == {}
+        # Components are created by start()
+        assert service.ha_client is None
+        assert service.websocket_client is None
+        assert service.state_tracker is None
 
     def test_service_has_config(self, service: HABossService, mock_config: Config) -> None:
         """Test that service has configuration."""
@@ -72,7 +68,7 @@ class TestHABossServiceStart:
     async def test_start_initializes_components(
         self, service: HABossService, mock_config: Config
     ) -> None:
-        """Test that start() initializes all components for default instance."""
+        """Test that start() initializes all components."""
         # Mock all component initializations
         with (
             patch("ha_boss.service.main.Database") as mock_db_class,
@@ -143,13 +139,6 @@ class TestHABossServiceStart:
             assert service.state == ServiceState.RUNNING
             assert service.database is not None
 
-            # Verify default instance exists in component dicts
-            assert "default" in service.ha_clients
-            assert "default" in service.websocket_clients
-            assert "default" in service.state_trackers
-            assert "default" in service.health_monitors
-
-            # Verify backward-compatible properties work
             assert service.ha_client is not None
             assert service.websocket_client is not None
             assert service.state_tracker is not None
@@ -159,7 +148,6 @@ class TestHABossServiceStart:
             mock_db.init_db.assert_called_once()
             # get_states is called 3 times: connection test, initial snapshot, entity discovery
             assert mock_client.get_states.call_count == 3
-            # Note: StateTracker.initialize() is no longer called in multi-instance architecture
             mock_monitor.start.assert_called_once()
 
             # Regression: the StateTracker MUST be wired with entity discovery,
@@ -258,7 +246,7 @@ class TestHABossServiceStart:
         # The periodic refresh isn't gated on cloud handling either.
         assert "_periodic_classifier_refresh" in spawned
 
-        classifier = service.integration_classifiers["default"]
+        classifier = service.integration_classifier
         assert isinstance(classifier, IntegrationClassifier)
         assert classifier.integration_url_for("light.kitchen") == (
             "/config/integrations/integration/hue?config_entry=abc"
@@ -281,7 +269,7 @@ class TestHABossServiceStart:
         assert service.state == ServiceState.RUNNING
         # The periodic refresh is still scheduled, so links/cloud handling recover.
         assert "_periodic_classifier_refresh" in spawned
-        classifier = service.integration_classifiers["default"]
+        classifier = service.integration_classifier
         assert isinstance(classifier, IntegrationClassifier)
         assert classifier.integration_url_for("light.kitchen") is None
         assert classifier.is_cloud("light.kitchen") is False
@@ -299,17 +287,15 @@ class TestHABossServiceStart:
         assert service.state == ServiceState.RUNNING
         entity_discovery = mocks["entity_discovery_cls"].return_value
         # Kept (not None): the tracker stays scoped to its still-empty monitored set
-        assert service.entity_discoveries["default"] is entity_discovery
+        assert service.entity_discovery is entity_discovery
         tracker_kwargs = mocks["tracker_cls"].call_args.kwargs
         assert tracker_kwargs["entity_discovery"] is entity_discovery
         assert "_retry_initial_discovery" in spawned
-        # Refreshes are wired back to the tracker for this instance
+        # Refreshes are wired back to the tracker
         on_refreshed = mocks["entity_discovery_cls"].call_args.kwargs["on_refreshed"]
         assert on_refreshed is not None
         # Not notified yet: a host reboot with HA still starting would page for nothing
-        contexts = [
-            c.args[0] for c in service.notification_managers["default"].notify.call_args_list
-        ]
+        contexts = [c.args[0] for c in service.notification_manager.notify.call_args_list]
         assert not any(ctx.integration_name == "entity_discovery" for ctx in contexts)
 
     @pytest.mark.asyncio
@@ -318,9 +304,9 @@ class TestHABossServiceStart:
         await self._start_with_mocked_components(service, self._client([]), spawned)
 
         assert "_retry_initial_discovery" not in spawned
-        assert service._discovery_failing_since == {}
+        assert service._discovery_failing_since is None
         # A notification left by a previous run's failure is cleared
-        manager = service.notification_managers["default"]
+        manager = service.notification_manager
         ids_for = [c.args[0].integration_name for c in manager.notification_id_for.call_args_list]
         assert "entity_discovery" in ids_for
         manager.dismiss.assert_any_call(manager.notification_id_for.return_value)
@@ -333,7 +319,7 @@ class TestHABossServiceStart:
         mocks = await self._start_with_mocked_components(service, self._client([]), spawned)
 
         mocks["entity_discovery_cls"].assert_not_called()
-        assert service.entity_discoveries["default"] is None
+        assert service.entity_discovery is None
         assert mocks["tracker_cls"].call_args.kwargs["entity_discovery"] is None
         assert "_retry_initial_discovery" not in spawned
 
@@ -372,29 +358,49 @@ class TestHABossServiceStart:
         assert service.state == ServiceState.RUNNING
 
 
+class TestStartWithoutConnection:
+    """start() without home_assistant url/token."""
+
+    @pytest.mark.asyncio
+    async def test_start_fails_clearly(self, mock_config: Config) -> None:
+        """No url/token is a configuration error, not a service monitoring nothing."""
+        config = mock_config.model_copy(update={"home_assistant": HomeAssistantConfig()})
+        service = HABossService(config)
+        with patch("ha_boss.service.main.Database") as mock_db_class:
+            mock_db = mock_db_class.return_value
+            mock_db.init_db = AsyncMock()
+            mock_db.validate_version = AsyncMock(return_value=(True, "ok"))
+            mock_db.close = AsyncMock()
+
+            with pytest.raises(ConfigurationError, match="home_assistant.url"):
+                await service.start()
+
+        assert service.state == ServiceState.ERROR
+        mock_db.close.assert_awaited_once()
+
+
 class TestHABossServiceStop:
     """Test service shutdown."""
 
     @pytest.mark.asyncio
     async def test_stop_cleans_up_components(self, service: HABossService) -> None:
-        """Test that stop() cleans up all per-instance components."""
-        # Set up service as if it's running with default instance
+        """Test that stop() cleans up all components."""
+        # Set up service as if it's running
         service.state = ServiceState.RUNNING
         service.database = AsyncMock()
         service.database.close = AsyncMock()
 
-        # Add components for default instance
         mock_ha_client = AsyncMock()
         mock_ha_client.close = AsyncMock()
-        service.ha_clients["default"] = mock_ha_client
+        service.ha_client = mock_ha_client
 
         mock_health_monitor = AsyncMock()
         mock_health_monitor.stop = AsyncMock()
-        service.health_monitors["default"] = mock_health_monitor
+        service.health_monitor = mock_health_monitor
 
         mock_websocket = AsyncMock()
         mock_websocket.stop = AsyncMock()
-        service.websocket_clients["default"] = mock_websocket
+        service.websocket_client = mock_websocket
 
         await service.stop()
 
@@ -425,10 +431,10 @@ class TestHABossServiceCallbacks:
         Regression: this used to call `check_entity_now`, which ignores the grace
         period and the reported-issue dedup, so every state event alerted.
         """
-        service.ha_clients["default"] = AsyncMock()
+        service.ha_client = AsyncMock()
 
         mock_health_monitor = AsyncMock()
-        service.health_monitors["default"] = mock_health_monitor
+        service.health_monitor = mock_health_monitor
 
         new_state = EntityState(
             entity_id="sensor.test",
@@ -436,7 +442,7 @@ class TestHABossServiceCallbacks:
             last_updated=datetime.now(UTC),
         )
 
-        await service._on_state_updated("default", new_state, None)
+        await service._on_state_updated(new_state, None)
 
         mock_health_monitor.check_entity_state.assert_awaited_once_with(new_state)
         mock_health_monitor.check_entity_now.assert_not_called()
@@ -447,10 +453,10 @@ class TestHABossServiceCallbacks:
 
         Notifying here as well as from the pipeline would double every alert.
         """
-        service.ha_clients["default"] = AsyncMock()
-        service.health_monitors["default"] = AsyncMock()
+        service.ha_client = AsyncMock()
+        service.health_monitor = AsyncMock()
         mock_escalation = AsyncMock()
-        service.escalation_managers["default"] = mock_escalation
+        service.escalation_manager = mock_escalation
 
         new_state = EntityState(
             entity_id="sensor.test",
@@ -458,7 +464,7 @@ class TestHABossServiceCallbacks:
             last_updated=datetime.now(UTC),
         )
 
-        await service._on_state_updated("default", new_state, None)
+        await service._on_state_updated(new_state, None)
 
         mock_escalation.notify_issue_detected.assert_not_called()
 
@@ -469,14 +475,14 @@ class TestHABossServiceCallbacks:
         """Recovery clears the alert that was raised for the entity."""
         service.config.notifications.on_issue_detected = True
         mock_escalation = AsyncMock()
-        service.escalation_managers["default"] = mock_escalation
+        service.escalation_manager = mock_escalation
 
         issue = HealthIssue(
             entity_id="sensor.test",
             issue_type="recovered",
             detected_at=datetime.now(UTC),
         )
-        await service._on_health_issue("default", issue)
+        await service._on_health_issue(issue)
 
         mock_escalation.dismiss_issue_detected.assert_awaited_once_with("sensor.test")
 
@@ -486,9 +492,9 @@ class TestHABossServiceCallbacks:
         service.config.monitoring.reconnect_settle_seconds = 120
         mock_health_monitor = AsyncMock()
         mock_health_monitor.begin_settling_period = MagicMock()
-        service.health_monitors["default"] = mock_health_monitor
+        service.health_monitor = mock_health_monitor
 
-        await service._on_websocket_connected("default", "2026.7.4")
+        await service._on_websocket_connected("2026.7.4")
 
         mock_health_monitor.begin_settling_period.assert_called_once_with(120)
 
@@ -497,14 +503,14 @@ class TestHABossServiceCallbacks:
         """A detected issue triggers an issue-detected notification."""
         service.config.notifications.on_issue_detected = True
         mock_escalation = AsyncMock()
-        service.escalation_managers["default"] = mock_escalation
+        service.escalation_manager = mock_escalation
 
         issue = HealthIssue(
             entity_id="sensor.test",
             issue_type="unavailable",
             detected_at=datetime.now(UTC),
         )
-        await service._on_health_issue("default", issue)
+        await service._on_health_issue(issue)
         mock_escalation.notify_issue_detected.assert_called_once()
 
     @pytest.mark.asyncio
@@ -512,14 +518,14 @@ class TestHABossServiceCallbacks:
         """An entity stuck in 'unknown' alerts through the same path as 'unavailable'."""
         service.config.notifications.on_issue_detected = True
         mock_escalation = AsyncMock()
-        service.escalation_managers["default"] = mock_escalation
+        service.escalation_manager = mock_escalation
 
         issue = HealthIssue(
             entity_id="sensor.test",
             issue_type="unknown",
             detected_at=datetime.now(UTC),
         )
-        await service._on_health_issue("default", issue)
+        await service._on_health_issue(issue)
         mock_escalation.notify_issue_detected.assert_awaited_once_with(issue)
 
     @pytest.mark.asyncio
@@ -527,14 +533,14 @@ class TestHABossServiceCallbacks:
         """Recovery events do not send an issue-detected notification."""
         service.config.notifications.on_issue_detected = True
         mock_escalation = AsyncMock()
-        service.escalation_managers["default"] = mock_escalation
+        service.escalation_manager = mock_escalation
 
         issue = HealthIssue(
             entity_id="sensor.test",
             issue_type="recovered",
             detected_at=datetime.now(UTC),
         )
-        await service._on_health_issue("default", issue)
+        await service._on_health_issue(issue)
         mock_escalation.notify_issue_detected.assert_not_called()
 
 
@@ -549,63 +555,47 @@ class TestHABossServiceStatus:
         assert status["mode"] == "testing"
         assert status["uptime_seconds"] == 0
         assert status["start_time"] is None
-        assert status["instance_count"] == 0
-        assert status["instances"] == {}
+        assert status["websocket_connected"] is False
         assert "statistics" not in status
 
     def test_get_status_when_running(self, service: HABossService) -> None:
-        """Test status when service is running with default instance."""
+        """Test status when service is running."""
         service.state = ServiceState.RUNNING
         service.start_time = datetime.now(UTC)
 
-        # Set up default instance with mock components
         mock_ws = AsyncMock()
         mock_ws.is_connected = lambda: True
-        service.websocket_clients["default"] = mock_ws
-        service.ha_clients["default"] = AsyncMock()
+        service.websocket_client = mock_ws
+        service.ha_client = AsyncMock()
 
         status = service.get_status()
 
         assert status["state"] == ServiceState.RUNNING
         assert status["uptime_seconds"] > 0
         assert status["start_time"] is not None
-        assert status["instance_count"] == 1
-        assert "default" in status["instances"]
         assert "healing_enabled" not in status
-        assert status["instances"]["default"]["websocket_connected"] is True
+        assert status["websocket_connected"] is True
 
     @pytest.mark.asyncio
     async def test_state_tracker_callback_integration(self, service: HABossService) -> None:
         """Test that StateTracker actually calls _on_state_updated callback."""
-        # Set up service components for default instance
-        service.ha_clients["default"] = AsyncMock()
+        service.ha_client = AsyncMock()
 
         # Track callback invocations
         callback_called = False
         callback_args = None
 
-        async def track_callback(
-            instance_id: str, new_state: EntityState, old_state: EntityState | None
-        ) -> None:
+        async def track_callback(new_state: EntityState, old_state: EntityState | None) -> None:
             nonlocal callback_called, callback_args
             callback_called = True
-            callback_args = (instance_id, new_state, old_state)
+            callback_args = (new_state, old_state)
 
         # Replace _on_state_updated with tracking version
         service._on_state_updated = track_callback
 
-        # Create StateTracker with callback wrapper
         from ha_boss.monitoring.state_tracker import StateTracker
 
-        async def on_state_updated_wrapper(
-            new_state: EntityState, old_state: EntityState | None
-        ) -> None:
-            await service._on_state_updated("default", new_state, old_state)
-
-        state_tracker = StateTracker(
-            instance_id="default",
-            on_state_updated=on_state_updated_wrapper,
-        )
+        state_tracker = StateTracker(on_state_updated=service._on_state_updated)
 
         # Simulate state update (WebSocket event format)
         state_data = {
@@ -623,8 +613,7 @@ class TestHABossServiceStatus:
         # Verify callback was called
         assert callback_called, "Callback should have been invoked"
         assert callback_args is not None
-        assert callback_args[0] == "default"
-        assert callback_args[1].entity_id == "sensor.test"
+        assert callback_args[0].entity_id == "sensor.test"
 
 
 class _FakeWebSocketClient:
@@ -655,27 +644,27 @@ class TestWebSocketLiveness:
     """The event stream must be proven live, not assumed live."""
 
     def test_stream_not_live_without_client(self, service: HABossService) -> None:
-        assert service._websocket_stream_is_live("default") is False
+        assert service._websocket_stream_is_live() is False
 
     def test_stream_not_live_when_disconnected(self, service: HABossService) -> None:
-        service.websocket_clients["default"] = _FakeWebSocketClient(connected=False)
-        assert service._websocket_stream_is_live("default") is False
+        service.websocket_client = _FakeWebSocketClient(connected=False)
+        assert service._websocket_stream_is_live() is False
 
     def test_stream_not_live_when_silent(self, service: HABossService) -> None:
         """Connected but delivering nothing is not alive — the exact 3-day failure."""
         service.config.websocket.event_staleness_seconds = 900
-        service.websocket_clients["default"] = _FakeWebSocketClient(silent_for=5000)
-        assert service._websocket_stream_is_live("default") is False
+        service.websocket_client = _FakeWebSocketClient(silent_for=5000)
+        assert service._websocket_stream_is_live() is False
 
     def test_stream_live_when_messages_recent(self, service: HABossService) -> None:
         service.config.websocket.event_staleness_seconds = 900
-        service.websocket_clients["default"] = _FakeWebSocketClient(silent_for=10)
-        assert service._websocket_stream_is_live("default") is True
+        service.websocket_client = _FakeWebSocketClient(silent_for=10)
+        assert service._websocket_stream_is_live() is True
 
     def test_staleness_check_disabled_by_zero(self, service: HABossService) -> None:
         service.config.websocket.event_staleness_seconds = 0
-        service.websocket_clients["default"] = _FakeWebSocketClient(silent_for=99999)
-        assert service._websocket_stream_is_live("default") is True
+        service.websocket_client = _FakeWebSocketClient(silent_for=99999)
+        assert service._websocket_stream_is_live() is True
 
 
 class TestPeriodicHeartbeat:
@@ -686,14 +675,14 @@ class TestPeriodicHeartbeat:
             service._shutdown_event.set()
 
         with patch("asyncio.sleep", new=stop_after_sleep):
-            await service._periodic_heartbeat("default")
+            await service._periodic_heartbeat()
 
     @pytest.mark.asyncio
     async def test_heartbeat_withheld_when_stream_dead(self, service: HABossService) -> None:
         service.config.heartbeat.require_websocket = True
         service.config.websocket.event_staleness_seconds = 900
-        service.ha_clients["default"] = AsyncMock()
-        service.websocket_clients["default"] = _FakeWebSocketClient(silent_for=5000)
+        service.ha_client = AsyncMock()
+        service.websocket_client = _FakeWebSocketClient(silent_for=5000)
 
         with patch("ha_boss.monitoring.heartbeat.send_heartbeat", new=AsyncMock()) as mock_send:
             await self._run_one_beat(service)
@@ -704,8 +693,8 @@ class TestPeriodicHeartbeat:
     async def test_heartbeat_sent_when_stream_live(self, service: HABossService) -> None:
         service.config.heartbeat.require_websocket = True
         service.config.websocket.event_staleness_seconds = 900
-        service.ha_clients["default"] = AsyncMock()
-        service.websocket_clients["default"] = _FakeWebSocketClient(silent_for=10)
+        service.ha_client = AsyncMock()
+        service.websocket_client = _FakeWebSocketClient(silent_for=10)
 
         with patch("ha_boss.monitoring.heartbeat.send_heartbeat", new=AsyncMock()) as mock_send:
             await self._run_one_beat(service)
@@ -716,8 +705,8 @@ class TestPeriodicHeartbeat:
     async def test_heartbeat_sent_when_gate_disabled(self, service: HABossService) -> None:
         """Opting out restores the old unconditional beat."""
         service.config.heartbeat.require_websocket = False
-        service.ha_clients["default"] = AsyncMock()
-        service.websocket_clients["default"] = _FakeWebSocketClient(silent_for=5000)
+        service.ha_client = AsyncMock()
+        service.websocket_client = _FakeWebSocketClient(silent_for=5000)
 
         with patch("ha_boss.monitoring.heartbeat.send_heartbeat", new=AsyncMock()) as mock_send:
             await self._run_one_beat(service)
@@ -731,9 +720,9 @@ class TestPeriodicHeartbeat:
 
         service.config.heartbeat.require_websocket = True
         service.config.websocket.event_staleness_seconds = 900
-        service.ha_clients["default"] = AsyncMock()
-        service.websocket_clients["default"] = _FakeWebSocketClient(silent_for=10)
-        service._discovery_failing_since["default"] = time.monotonic() - 16 * 60
+        service.ha_client = AsyncMock()
+        service.websocket_client = _FakeWebSocketClient(silent_for=10)
+        service._discovery_failing_since = time.monotonic() - 16 * 60
 
         with patch("ha_boss.monitoring.heartbeat.send_heartbeat", new=AsyncMock()) as mock_send:
             await self._run_one_beat(service)
@@ -748,8 +737,8 @@ class TestPeriodicHeartbeat:
         import time
 
         service.config.heartbeat.require_websocket = False
-        service.ha_clients["default"] = AsyncMock()
-        service._discovery_failing_since["default"] = time.monotonic() - 60
+        service.ha_client = AsyncMock()
+        service._discovery_failing_since = time.monotonic() - 60
 
         with patch("ha_boss.monitoring.heartbeat.send_heartbeat", new=AsyncMock()) as mock_send:
             await self._run_one_beat(service)
@@ -769,14 +758,14 @@ class TestWebSocketWatchdog:
                 service._shutdown_event.set()
 
         with patch("asyncio.sleep", new=fake_sleep):
-            await service._periodic_websocket_watchdog("default")
+            await service._periodic_websocket_watchdog()
         return sleeps
 
     @pytest.mark.asyncio
     async def test_forces_reconnect_when_probe_unanswered(self, service: HABossService) -> None:
         service.config.websocket.event_staleness_seconds = 900
         client = _FakeWebSocketClient(silent_for=5000, ping_ok=True)
-        service.websocket_clients["default"] = client
+        service.websocket_client = client
 
         await self._run_one_cycle(service, sleeps_before_stop=3)
 
@@ -787,7 +776,7 @@ class TestWebSocketWatchdog:
     async def test_no_reconnect_when_stream_fresh(self, service: HABossService) -> None:
         service.config.websocket.event_staleness_seconds = 900
         client = _FakeWebSocketClient(silent_for=10)
-        service.websocket_clients["default"] = client
+        service.websocket_client = client
 
         await self._run_one_cycle(service, sleeps_before_stop=2)
 
@@ -799,7 +788,7 @@ class TestWebSocketWatchdog:
         """A quiet-but-healthy instance answers the ping; don't churn the socket."""
         service.config.websocket.event_staleness_seconds = 900
         client = _FakeWebSocketClient(silent_for=5000, ping_ok=True)
-        service.websocket_clients["default"] = client
+        service.websocket_client = client
 
         original_send_ping = client.send_ping
 
@@ -824,10 +813,10 @@ class TestVersionPoll:
         service.config.self_test.version_poll_interval_seconds = 3600
         ha_client = AsyncMock()
         ha_client.get_config.return_value = {"version": "2026.7.4"}
-        service.ha_clients["default"] = ha_client
+        service.ha_client = ha_client
 
         deep_selftest = AsyncMock()
-        service.deep_selftests["default"] = deep_selftest
+        service.deep_selftest = deep_selftest
 
         sleeps: list[float] = []
 
@@ -837,7 +826,7 @@ class TestVersionPoll:
                 service._shutdown_event.set()
 
         with patch("asyncio.sleep", new=fake_sleep):
-            await service._periodic_version_poll("default")
+            await service._periodic_version_poll()
 
         deep_selftest.check_version_change.assert_awaited_once_with("2026.7.4")
 
@@ -943,7 +932,7 @@ class TestRunPeriodic:
         assert sleeps == []
 
     @pytest.mark.asyncio
-    async def test_failure_is_logged_with_instance_prefix(
+    async def test_failure_is_logged_with_loop_name(
         self, service: HABossService, caplog: pytest.LogCaptureFixture
     ) -> None:
         sleeps: list[float] = []
@@ -952,9 +941,9 @@ class TestRunPeriodic:
             raise RuntimeError("boom")
 
         with patch("asyncio.sleep", new=self._stop_after(service, 1, sleeps)):
-            await service._run_periodic("[default] test loop", 60, run_once, run_first=True)
+            await service._run_periodic("test loop", 60, run_once, run_first=True)
 
-        assert "[default] test loop failed: boom" in caplog.text
+        assert "test loop failed: boom" in caplog.text
 
     @pytest.mark.asyncio
     async def test_snapshot_validation_does_not_spin_when_ha_is_down(
@@ -970,12 +959,12 @@ class TestRunPeriodic:
             raise ConnectionError("HA unreachable")
 
         ha_client.get_states.side_effect = get_states_guard
-        service.ha_clients["default"] = ha_client
-        service.state_trackers["default"] = MagicMock()
+        service.ha_client = ha_client
+        service.state_tracker = MagicMock()
         sleeps: list[float] = []
 
         with patch("asyncio.sleep", new=self._stop_after(service, 2, sleeps)):
-            await service._periodic_snapshot_validation("default")
+            await service._periodic_snapshot_validation()
 
         assert ha_client.get_states.await_count == 2
         assert sleeps == [300, 300]
@@ -993,7 +982,7 @@ class TestSnapshotValidationKeepsCache:
     async def test_snapshot_refreshes_instead_of_evicting(self, service: HABossService) -> None:
         from ha_boss.monitoring.state_tracker import StateTracker
 
-        tracker = StateTracker("default")
+        tracker = StateTracker()
         rest_states = [
             {
                 "entity_id": "sensor.freezer",
@@ -1012,8 +1001,8 @@ class TestSnapshotValidationKeepsCache:
 
         ha_client = AsyncMock()
         ha_client.get_states.return_value = later
-        service.ha_clients["default"] = ha_client
-        service.state_trackers["default"] = tracker
+        service.ha_client = ha_client
+        service.state_tracker = tracker
         service.config.monitoring.snapshot_interval_seconds = 300
 
         async def stop_after_first_sleep(_delay: float) -> None:
@@ -1021,7 +1010,7 @@ class TestSnapshotValidationKeepsCache:
 
         await tracker.initialize(rest_states)
         with patch("asyncio.sleep", new=stop_after_first_sleep):
-            await service._periodic_snapshot_validation("default")
+            await service._periodic_snapshot_validation()
 
         freezer = await tracker.get_state("sensor.freezer")
         porch = await tracker.get_state("light.porch")
@@ -1051,15 +1040,15 @@ class TestDiscoveryRetryBackoff:
         discovery.discover_and_refresh = AsyncMock(
             side_effect=[RuntimeError("down")] * 5 + [{"entities_discovered": 3}]
         )
-        service.entity_discoveries["default"] = discovery
-        service._discovery_failing_since["default"] = 0.0
+        service.entity_discovery = discovery
+        service._discovery_failing_since = 0.0
         sleeps: list[float] = []
 
         async def fake_sleep(delay: float) -> None:
             sleeps.append(delay)
 
         with patch("asyncio.sleep", new=fake_sleep):
-            await service._retry_initial_discovery("default")
+            await service._retry_initial_discovery()
 
         assert sleeps == [30, 60, 120, 240, 300, 300]
         assert discovery.discover_and_refresh.await_count == 6
@@ -1070,14 +1059,14 @@ class TestDiscoveryRetryBackoff:
     ) -> None:
         discovery = MagicMock()
         discovery.discover_and_refresh = AsyncMock()
-        service.entity_discoveries["default"] = discovery
+        service.entity_discovery = discovery
         # not pending: e.g. a reload-triggered refresh succeeded first
 
         async def fake_sleep(_delay: float) -> None:
             return None
 
         with patch("asyncio.sleep", new=fake_sleep):
-            await service._retry_initial_discovery("default")
+            await service._retry_initial_discovery()
 
         discovery.discover_and_refresh.assert_not_awaited()
 
@@ -1085,10 +1074,10 @@ class TestDiscoveryRetryBackoff:
     async def test_cancelled_on_stop(self, service: HABossService) -> None:
         discovery = MagicMock()
         discovery.discover_and_refresh = AsyncMock(side_effect=RuntimeError("down"))
-        service.entity_discoveries["default"] = discovery
-        service._discovery_failing_since["default"] = 0.0
+        service.entity_discovery = discovery
+        service._discovery_failing_since = 0.0
 
-        task = asyncio.create_task(service._retry_initial_discovery("default"))
+        task = asyncio.create_task(service._retry_initial_discovery())
         await asyncio.sleep(0)
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -1134,31 +1123,28 @@ class TestDiscoveryRefreshReconcile:
 
         db = await init_database(tmp_path / "test.db")
         ha_client = MagicMock()
-        ha_client.instance_id = "default"
         ha_client.get_config = AsyncMock(return_value={"state": "RUNNING"})
         ha_client.get_entity_registry = AsyncMock(return_value=[])
         ha_client.get_script_config = AsyncMock()
 
         async def on_refreshed(states: list[dict[str, Any]]) -> None:
-            await service._on_discovery_refreshed("default", states)
+            await service._on_discovery_refreshed(states)
 
         discovery = EntityDiscoveryService(ha_client, db, service.config, on_refreshed=on_refreshed)
 
         async def on_state_updated(new: EntityState, old: EntityState | None) -> None:
-            await service._on_state_updated("default", new, old)
+            await service._on_state_updated(new, old)
 
-        tracker = StateTracker(
-            "default", entity_discovery=discovery, on_state_updated=on_state_updated
-        )
+        tracker = StateTracker(entity_discovery=discovery, on_state_updated=on_state_updated)
         issues = AsyncMock()
         monitor = HealthMonitor(
             config=service.config, database=db, state_tracker=tracker, on_issue_detected=issues
         )
         escalator = AsyncMock()
-        service.entity_discoveries["default"] = discovery
-        service.state_trackers["default"] = tracker
-        service.health_monitors["default"] = monitor
-        service.escalation_managers["default"] = escalator
+        service.entity_discovery = discovery
+        service.state_tracker = tracker
+        service.health_monitor = monitor
+        service.escalation_manager = escalator
         try:
             yield {
                 "ha": ha_client,
@@ -1285,7 +1271,7 @@ class TestDiscoveryRefreshReconcile:
 
         with pytest.raises(RuntimeError):
             await wired["discovery"].discover_and_refresh(trigger_type="startup")
-        service._discovery_failing_since["default"] = 0.0
+        service._discovery_failing_since = 0.0
         # The startup snapshot is filtered by the (empty) monitored set
         for s in states:
             await tracker.update_state({"entity_id": s["entity_id"], "new_state": s})
@@ -1299,11 +1285,11 @@ class TestDiscoveryRefreshReconcile:
             ha_up = len(sleeps) >= 2  # first retry fails, second succeeds
 
         with patch("asyncio.sleep", new=fake_sleep):
-            await service._retry_initial_discovery("default")
+            await service._retry_initial_discovery()
 
         assert sleeps == [30, 60]
         assert set(await tracker.get_all_states()) == {"light.porch", "sensor.porch_motion"}
-        assert service._discovery_failing_since == {}
+        assert service._discovery_failing_since is None
         # The already-unavailable entity entered the normal grace pipeline
         assert "sensor.porch_motion" in monitor._issue_tracker
 
@@ -1317,7 +1303,7 @@ class TestDiscoveryFailureNotification:
 
         ha = AsyncMock()
         manager = NotificationManager(config=service.config, ha_client=ha)
-        service.notification_managers["default"] = manager
+        service.notification_manager = manager
         return manager, ha
 
     @pytest.mark.asyncio
@@ -1326,9 +1312,9 @@ class TestDiscoveryFailureNotification:
     ) -> None:
         _manager, ha = self._manager(service)
 
-        service._discovery_failing_since["default"] = 0.0
-        await service._notify_discovery_failure("default", RuntimeError("timeout"))
-        await service._notify_discovery_failure("default", RuntimeError("timeout"))
+        service._discovery_failing_since = 0.0
+        await service._notify_discovery_failure(RuntimeError("timeout"))
+        await service._notify_discovery_failure(RuntimeError("timeout"))
 
         ha.create_persistent_notification.assert_awaited_once()
         kwargs = ha.create_persistent_notification.await_args.kwargs
@@ -1336,9 +1322,9 @@ class TestDiscoveryFailureNotification:
         assert "monitoring NO" in kwargs["message"]
 
         # First successful refresh (no tracker needed for the dismissal)
-        await service._on_discovery_refreshed("default", [])
+        await service._on_discovery_refreshed([])
 
-        assert service._discovery_failing_since == {}
+        assert service._discovery_failing_since is None
         ha.call_service.assert_awaited_once_with(
             "persistent_notification",
             "dismiss",
@@ -1353,14 +1339,14 @@ class TestDiscoveryFailureNotification:
 
         discovery = MagicMock()
         discovery.discover_and_refresh = AsyncMock(side_effect=outcomes)
-        service.entity_discoveries["default"] = discovery
-        service._discovery_failing_since["default"] = time.monotonic() - failing_for
+        service.entity_discovery = discovery
+        service._discovery_failing_since = time.monotonic() - failing_for
 
         async def fake_sleep(_delay: float) -> None:
             return None
 
         with patch("asyncio.sleep", new=fake_sleep):
-            await service._retry_initial_discovery("default")
+            await service._retry_initial_discovery()
 
     @pytest.mark.asyncio
     async def test_quiet_when_first_retry_succeeds(self, service: HABossService) -> None:
@@ -1395,10 +1381,10 @@ class TestDiscoveryFailureNotification:
         manager.dismiss = AsyncMock()
 
         async def notify_while_refresh_succeeds(*_args: Any, **_kwargs: Any) -> None:
-            service._discovery_failing_since.pop("default", None)
+            service._discovery_failing_since = None
 
         manager.notify = AsyncMock(side_effect=notify_while_refresh_succeeds)
-        service.notification_managers["default"] = manager
+        service.notification_manager = manager
 
         await self._retry(service, [RuntimeError("down")])
 
@@ -1423,7 +1409,7 @@ class TestDiscoveryFailureNotification:
     async def test_later_refreshes_do_not_dismiss(self, service: HABossService) -> None:
         _manager, ha = self._manager(service)
 
-        await service._on_discovery_refreshed("default", [])
+        await service._on_discovery_refreshed([])
 
         ha.call_service.assert_not_awaited()
 
@@ -1437,14 +1423,14 @@ class TestAlertRacingEviction:
     ) -> None:
         tracker = MagicMock()
         tracker.is_entity_monitored = AsyncMock(return_value=False)
-        service.state_trackers["default"] = tracker
+        service.state_tracker = tracker
         escalator = AsyncMock()
-        service.escalation_managers["default"] = escalator
+        service.escalation_manager = escalator
         issue = HealthIssue(
             entity_id="sensor.gone", issue_type="unavailable", detected_at=datetime.now(UTC)
         )
 
-        await service._on_health_issue("default", issue)
+        await service._on_health_issue(issue)
 
         escalator.notify_issue_detected.assert_awaited_once_with(issue)
         escalator.dismiss_issue_detected.assert_awaited_once_with("sensor.gone")
@@ -1453,13 +1439,13 @@ class TestAlertRacingEviction:
     async def test_alert_for_monitored_entity_is_kept(self, service: HABossService) -> None:
         tracker = MagicMock()
         tracker.is_entity_monitored = AsyncMock(return_value=True)
-        service.state_trackers["default"] = tracker
+        service.state_tracker = tracker
         escalator = AsyncMock()
-        service.escalation_managers["default"] = escalator
+        service.escalation_manager = escalator
         issue = HealthIssue(
             entity_id="sensor.here", issue_type="unavailable", detected_at=datetime.now(UTC)
         )
 
-        await service._on_health_issue("default", issue)
+        await service._on_health_issue(issue)
 
         escalator.dismiss_issue_detected.assert_not_awaited()
