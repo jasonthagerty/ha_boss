@@ -65,7 +65,7 @@ docker-compose ps
 ```bash
 haboss status
 haboss config validate
-LOG_LEVEL=DEBUG haboss start --foreground
+haboss start --foreground   # set logging.level: "DEBUG" in config.yaml for debug logs
 ```
 
 ---
@@ -1912,7 +1912,8 @@ services:
     environment:
       - HA_URL=${HA_URL}
       - HA_TOKEN=${HA_TOKEN}
-      - LOG_LEVEL=${LOG_LEVEL:-INFO}  # With default
+      # Only applies when config.yaml does not set logging.level
+      - LOGGING__LEVEL=${LOGGING__LEVEL:-INFO}  # With default
 ```
 
 #### 6. Check Variable Substitution in Config
