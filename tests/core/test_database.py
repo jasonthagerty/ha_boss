@@ -3,11 +3,10 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from sqlalchemy import text
 
 from ha_boss.core.database import (
-    Entity,
     HealthEvent,
-    Integration,
     init_database,
 )
 
@@ -20,39 +19,6 @@ async def test_init_database(tmp_path):
 
     assert db.db_path == db_path
     assert db_path.exists()
-
-    await db.close()
-
-
-@pytest.mark.asyncio
-async def test_create_entity(tmp_path):
-    """Test creating and retrieving entity."""
-    db_path = tmp_path / "test.db"
-    db = await init_database(db_path)
-
-    entity_id = None
-    async with db.async_session() as session:
-        entity = Entity(
-            instance_id="default",
-            entity_id="sensor.test_temp",
-            domain="sensor",
-            friendly_name="Test Temperature",
-            last_seen=datetime.now(UTC),
-            last_state="22.5",
-            is_monitored=True,
-        )
-        session.add(entity)
-        await session.commit()
-        entity_id = entity.id
-
-    # Retrieve entity by primary key (autoincrement id)
-    async with db.async_session() as session:
-        result = await session.get(Entity, entity_id)
-        assert result is not None
-        assert result.instance_id == "default"
-        assert result.entity_id == "sensor.test_temp"
-        assert result.domain == "sensor"
-        assert result.last_state == "22.5"
 
     await db.close()
 
@@ -75,38 +41,6 @@ async def test_create_health_event(tmp_path):
         # Verify event was created
         assert event.id is not None
         assert event.event_type == "unavailable"
-
-    await db.close()
-
-
-@pytest.mark.asyncio
-async def test_create_integration(tmp_path):
-    """Test creating integration."""
-    db_path = tmp_path / "test.db"
-    db = await init_database(db_path)
-
-    integration_id = None
-    async with db.async_session() as session:
-        integration = Integration(
-            instance_id="default",
-            entry_id="abc123",
-            domain="mqtt",
-            title="MQTT Broker",
-            source="user",
-            disabled=False,
-            consecutive_failures=0,
-        )
-        session.add(integration)
-        await session.commit()
-        integration_id = integration.id
-
-    # Retrieve integration by primary key (autoincrement id)
-    async with db.async_session() as session:
-        result = await session.get(Integration, integration_id)
-        assert result is not None
-        assert result.instance_id == "default"
-        assert result.entry_id == "abc123"
-        assert result.domain == "mqtt"
 
     await db.close()
 
@@ -150,6 +84,69 @@ async def test_cleanup_old_records(tmp_path):
         events = result.scalars().all()
         assert len(events) == 1
         assert events[0].entity_id == "sensor.test2"
+
+    await db.close()
+
+
+_LEGACY_TABLES = ("entities", "integrations", "state_history")
+
+
+async def _table_names(db) -> set[str]:
+    async with db.async_session() as session:
+        result = await session.execute(text("SELECT name FROM sqlite_master WHERE type = 'table'"))
+        return {row[0] for row in result}
+
+
+@pytest.mark.asyncio
+async def test_fresh_install_does_not_create_legacy_tables(tmp_path):
+    """entities, integrations and state_history are no longer modelled or created."""
+    db = await init_database(tmp_path / "test.db")
+
+    assert not set(_LEGACY_TABLES) & await _table_names(db)
+
+    # Cleanup copes with the table being absent.
+    deleted = await db.cleanup_old_records(retention_days=30)
+    assert "state_history" not in deleted
+
+    await db.close()
+
+
+@pytest.mark.asyncio
+async def test_cleanup_prunes_legacy_state_history(tmp_path):
+    """An upgraded database keeps its state_history table; old rows still age out."""
+    db = await init_database(tmp_path / "test.db")
+
+    # The v3+ state_history schema, as left in place on upgraded databases.
+    async with db.async_session() as session:
+        await session.execute(text("""
+                CREATE TABLE state_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    instance_id VARCHAR(255) NOT NULL DEFAULT 'default',
+                    entity_id VARCHAR(255) NOT NULL,
+                    old_state VARCHAR(255),
+                    new_state VARCHAR(255) NOT NULL,
+                    timestamp DATETIME NOT NULL,
+                    context JSON
+                )
+                """))
+        # Timestamps in SQLAlchemy's SQLite DATETIME format, as the old ORM wrote them.
+        for entity_id, age_days in (("sensor.old", 60), ("sensor.recent", 5)):
+            stamp = (datetime.now(UTC) - timedelta(days=age_days)).strftime("%Y-%m-%d %H:%M:%S.%f")
+            await session.execute(
+                text(
+                    "INSERT INTO state_history (entity_id, old_state, new_state, timestamp) "
+                    "VALUES (:entity_id, 'on', 'off', :stamp)"
+                ),
+                {"entity_id": entity_id, "stamp": stamp},
+            )
+        await session.commit()
+
+    deleted = await db.cleanup_old_records(retention_days=30)
+
+    assert deleted["state_history"] == 1
+    async with db.async_session() as session:
+        remaining = (await session.execute(text("SELECT entity_id FROM state_history"))).all()
+    assert [row[0] for row in remaining] == ["sensor.recent"]
 
     await db.close()
 

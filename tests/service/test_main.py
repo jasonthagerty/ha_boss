@@ -77,7 +77,6 @@ class TestHABossServiceStart:
         with (
             patch("ha_boss.service.main.Database") as mock_db_class,
             patch("ha_boss.core.ha_client.HomeAssistantClient") as mock_ha_client_class,
-            patch("ha_boss.service.main.IntegrationDiscovery") as mock_integration_discovery,
             patch(
                 "ha_boss.discovery.entity_discovery.EntityDiscoveryService"
             ) as mock_entity_discovery,
@@ -100,10 +99,6 @@ class TestHABossServiceStart:
             mock_client.get_integration_manifests = AsyncMock(return_value=[])
             mock_client.get_entity_registry = AsyncMock(return_value=[])
             mock_ha_client_class.return_value = mock_client
-
-            mock_discovery = AsyncMock()
-            mock_discovery.discover_all = AsyncMock(return_value={})
-            mock_integration_discovery.return_value = mock_discovery
 
             # Entity discovery mock that calls get_states during refresh
             async def mock_discover_and_refresh(trigger_type, trigger_source):
@@ -167,13 +162,12 @@ class TestHABossServiceStart:
             # Note: StateTracker.initialize() is no longer called in multi-instance architecture
             mock_monitor.start.assert_called_once()
 
-            # Regression: the StateTracker MUST be wired with the discovery services,
+            # Regression: the StateTracker MUST be wired with entity discovery,
             # otherwise its cache (and thus the health monitor) is never scoped to the
             # discovered set and every entity — including unreferenced cloud ones like
             # PSN/Plex — gets monitored and flagged when it flaps.
             tracker_kwargs = mock_state_tracker.call_args.kwargs
             assert tracker_kwargs.get("entity_discovery") is mock_entity_disc
-            assert tracker_kwargs.get("integration_discovery") is mock_discovery
             # WebSocket now uses start() instead of connect() for initialization
             mock_ws.start.assert_called_once()
 
@@ -196,7 +190,6 @@ class TestHABossServiceStart:
         with (
             patch("ha_boss.service.main.Database") as mock_db_class,
             patch("ha_boss.core.ha_client.HomeAssistantClient", return_value=client),
-            patch("ha_boss.service.main.IntegrationDiscovery") as mock_integration_discovery,
             patch(
                 "ha_boss.discovery.entity_discovery.EntityDiscoveryService"
             ) as mock_entity_discovery,
@@ -212,7 +205,6 @@ class TestHABossServiceStart:
             mock_db.validate_version = AsyncMock(return_value=(True, "current"))
             mock_db.async_session = MagicMock()  # sync factory; persistence errors are ignored
             mock_db_class.return_value = mock_db
-            mock_integration_discovery.return_value.discover_all = AsyncMock(return_value={})
             mock_entity_disc = AsyncMock()
             mock_entity_disc.discover_and_refresh = AsyncMock(
                 return_value={
@@ -588,12 +580,6 @@ class TestHABossServiceStatus:
         # Set up service components for default instance
         service.ha_clients["default"] = AsyncMock()
 
-        # Create real StateTracker with callback
-        from ha_boss.core.database import Database
-
-        test_db = Database(":memory:")
-        await test_db.init_db()
-
         # Track callback invocations
         callback_called = False
         callback_args = None
@@ -617,7 +603,6 @@ class TestHABossServiceStatus:
             await service._on_state_updated("default", new_state, old_state)
 
         state_tracker = StateTracker(
-            database=test_db,
             instance_id="default",
             on_state_updated=on_state_updated_wrapper,
         )
@@ -640,8 +625,6 @@ class TestHABossServiceStatus:
         assert callback_args is not None
         assert callback_args[0] == "default"
         assert callback_args[1].entity_id == "sensor.test"
-
-        await test_db.close()
 
 
 class _FakeWebSocketClient:
@@ -1010,7 +993,7 @@ class TestSnapshotValidationKeepsCache:
     async def test_snapshot_refreshes_instead_of_evicting(self, service: HABossService) -> None:
         from ha_boss.monitoring.state_tracker import StateTracker
 
-        tracker = StateTracker("default", MagicMock())
+        tracker = StateTracker("default")
         rest_states = [
             {
                 "entity_id": "sensor.freezer",
@@ -1036,13 +1019,9 @@ class TestSnapshotValidationKeepsCache:
         async def stop_after_first_sleep(_delay: float) -> None:
             service._shutdown_event.set()
 
-        with (
-            patch.object(tracker, "_persist_entity", new=AsyncMock()),
-            patch.object(tracker, "_record_state_history", new=AsyncMock()),
-        ):
-            await tracker.initialize(rest_states)
-            with patch("asyncio.sleep", new=stop_after_first_sleep):
-                await service._periodic_snapshot_validation("default")
+        await tracker.initialize(rest_states)
+        with patch("asyncio.sleep", new=stop_after_first_sleep):
+            await service._periodic_snapshot_validation("default")
 
         freezer = await tracker.get_state("sensor.freezer")
         porch = await tracker.get_state("light.porch")
@@ -1169,7 +1148,7 @@ class TestDiscoveryRefreshReconcile:
             await service._on_state_updated("default", new, old)
 
         tracker = StateTracker(
-            "default", db, entity_discovery=discovery, on_state_updated=on_state_updated
+            "default", entity_discovery=discovery, on_state_updated=on_state_updated
         )
         issues = AsyncMock()
         monitor = HealthMonitor(

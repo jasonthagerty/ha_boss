@@ -22,12 +22,18 @@ healthcheck).
 - ❌ Automation analysis + usage tracking
 - ❌ Out-of-scope audit (periodic digest of unavailable entities no automation uses) —
   superseded by Home Assistant's per-integration Health view
+- ❌ `IntegrationDiscovery` (`discovery/integration_manager.py`) and entity/state
+  persistence: the `entities`, `integrations` and `state_history` tables are no longer
+  written or modelled. `IntegrationClassifier` is the entity→integration map;
+  `StateTracker` is in-memory only
 
 > `core/config_service.py` was removed in Phase 6. `HealingConfig`,
 > `IntelligenceConfig`, and `OutcomeValidationConfig` no longer exist in
 > `core/config.py`. The ORM models for the removed features are gone too; their
 > tables are left in place in existing databases (unused, still created by the old
-> migrations) but are not created on a fresh install. Don't build on them.
+> migrations) but are not created on a fresh install. Don't build on them. The one
+> exception is `state_history`: `Database.cleanup_old_records` still prunes its old rows
+> (raw SQL, only if the table exists) so upgraded databases drain.
 
 ## Architecture (current packages under `ha_boss/`)
 
@@ -38,9 +44,8 @@ healthcheck).
   `websocket_client` (events + reload-triggered discovery refresh),
   `action_verifier`.
 - `discovery/` — `entity_discovery` (auto-discovery from automations/scenes/scripts),
-  `integration_classifier` (entity → `iot_class` via HA manifests, cloud detection),
-  `integration_manager` (`IntegrationDiscovery`, entity→integration mapping used by
-  state_tracker).
+  `integration_classifier` (entity → integration domain/config entry + `iot_class`
+  via HA entity registry + manifests: cloud detection and alert integration links).
 - `notifications/` — `manager` (HA persistent + CLI + mobile-push channels),
   `templates`, `escalation` (`NotificationEscalator`, the notify facade).
 - `service/` — `main.py` orchestration (`HABossService`).

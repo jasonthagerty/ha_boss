@@ -52,18 +52,7 @@ async def test_service_full_startup_and_shutdown(integration_config: Config) -> 
     with (
         patch("ha_boss.service.main.Database") as mock_db_class,
         patch(
-            "ha_boss.monitoring.state_tracker.StateTracker._persist_entity", new_callable=AsyncMock
-        ),
-        patch(
             "ha_boss.monitoring.health_monitor.HealthMonitor._persist_health_event",
-            new_callable=AsyncMock,
-        ),
-        patch(
-            "ha_boss.discovery.integration_manager.IntegrationDiscovery._load_from_database",
-            new_callable=AsyncMock,
-        ),
-        patch(
-            "ha_boss.discovery.integration_manager.IntegrationDiscovery._save_to_database",
             new_callable=AsyncMock,
         ),
         patch("ha_boss.core.ha_client.HomeAssistantClient") as mock_ha_client_class,
@@ -184,18 +173,7 @@ async def test_service_state_update_flow(integration_config: Config) -> None:
     with (
         patch("ha_boss.service.main.Database") as mock_db_class,
         patch(
-            "ha_boss.monitoring.state_tracker.StateTracker._persist_entity", new_callable=AsyncMock
-        ),
-        patch(
             "ha_boss.monitoring.health_monitor.HealthMonitor._persist_health_event",
-            new_callable=AsyncMock,
-        ),
-        patch(
-            "ha_boss.discovery.integration_manager.IntegrationDiscovery._load_from_database",
-            new_callable=AsyncMock,
-        ),
-        patch(
-            "ha_boss.discovery.integration_manager.IntegrationDiscovery._save_to_database",
             new_callable=AsyncMock,
         ),
         patch("ha_boss.core.ha_client.HomeAssistantClient") as mock_ha_client_class,
@@ -278,18 +256,7 @@ async def test_service_graceful_shutdown_on_signal(integration_config: Config) -
     with (
         patch("ha_boss.service.main.Database") as mock_db_class,
         patch(
-            "ha_boss.monitoring.state_tracker.StateTracker._persist_entity", new_callable=AsyncMock
-        ),
-        patch(
             "ha_boss.monitoring.health_monitor.HealthMonitor._persist_health_event",
-            new_callable=AsyncMock,
-        ),
-        patch(
-            "ha_boss.discovery.integration_manager.IntegrationDiscovery._load_from_database",
-            new_callable=AsyncMock,
-        ),
-        patch(
-            "ha_boss.discovery.integration_manager.IntegrationDiscovery._save_to_database",
             new_callable=AsyncMock,
         ),
         patch("ha_boss.core.ha_client.HomeAssistantClient") as mock_ha_client_class,

@@ -235,7 +235,7 @@ notifications:
 
 ### Database
 
-SQLite database configuration for state history.
+SQLite database configuration (health events and auto-discovery data).
 
 | Setting | Type | Default | Range | Description |
 |---------|------|---------|-------|-------------|
@@ -269,8 +269,11 @@ volumes:
 
 | Table | Purpose | Retention |
 |-------|---------|-----------|
-| `entities` | Entity metadata and current state | Permanent |
 | `health_events` | Health check results and state changes | Per `retention_days` |
+
+Databases created by older versions also keep the unused `entities`, `integrations` and
+`state_history` tables (nothing writes to them any more). The daily cleanup still removes
+`state_history` rows older than `retention_days`; the tables themselves are not dropped.
 
 **Database Maintenance**:
 

@@ -43,12 +43,6 @@ class HomeAssistantNotReadyError(HomeAssistantError):
     pass
 
 
-class IntegrationDiscoveryError(HABossError):
-    """Failed to discover integrations through all available methods."""
-
-    pass
-
-
 class DatabaseError(HABossError):
     """Database operation error."""
 

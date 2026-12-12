@@ -28,15 +28,20 @@ async def migrate_v11_to_v12(session: AsyncSession) -> None:
     try:
         connection = await session.connection()
 
-        # Add iot_class column. SQLite has no "ADD COLUMN IF NOT EXISTS", so guard
-        # against re-runs (column may already exist on new installs / partial runs).
-        try:
+        # Add iot_class column. SQLite has no "ADD COLUMN IF NOT EXISTS", so check
+        # first. PRAGMA table_info returns no rows when the table doesn't exist (the
+        # integrations table is no longer modelled, so it may be absent): skip then.
+        result = await connection.execute(text("PRAGMA table_info(integrations)"))
+        columns = [row[1] for row in result.fetchall()]
+        if not columns:
+            logger.warning("Table integrations does not exist, skipping iot_class column")
+        elif "iot_class" in columns:
+            logger.info("integrations.iot_class already exists, skipping")
+        else:
             await connection.execute(
                 text("ALTER TABLE integrations ADD COLUMN iot_class VARCHAR(50)")
             )
             logger.info("Added iot_class column to integrations")
-        except Exception:
-            logger.debug("integrations.iot_class already exists, skipping")
 
         # Update schema version
         await connection.execute(

@@ -15,6 +15,62 @@ from ha_boss.core.migrations.v4_add_automation_tracking import (
     migrate_v3_to_v4,
 )
 
+# Tables every database created by an older HA Boss has (their ORM models are gone, so
+# fresh installs no longer create them). Faking an old database from a fresh schema
+# must add them back, as later migrations alter them. v3 shapes.
+_LEGACY_TABLES_DDL = (
+    """
+        CREATE TABLE entities (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            instance_id VARCHAR(255) NOT NULL DEFAULT 'default',
+            entity_id VARCHAR(255) NOT NULL,
+            domain VARCHAR(50) NOT NULL,
+            friendly_name VARCHAR(255),
+            device_id VARCHAR(255),
+            integration_id VARCHAR(255),
+            last_seen DATETIME NOT NULL,
+            last_state VARCHAR(255),
+            is_monitored BOOLEAN NOT NULL DEFAULT 1,
+            created_at DATETIME NOT NULL,
+            updated_at DATETIME NOT NULL
+        )
+    """,
+    """
+        CREATE TABLE integrations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            instance_id VARCHAR(255) NOT NULL DEFAULT 'default',
+            entry_id VARCHAR(255) NOT NULL,
+            domain VARCHAR(100) NOT NULL,
+            title VARCHAR(255) NOT NULL,
+            source VARCHAR(50),
+            entity_ids TEXT,
+            is_discovered BOOLEAN NOT NULL DEFAULT 0,
+            disabled BOOLEAN NOT NULL DEFAULT 0,
+            last_successful_reload DATETIME,
+            consecutive_failures INTEGER NOT NULL DEFAULT 0,
+            circuit_breaker_open_until DATETIME,
+            created_at DATETIME NOT NULL,
+            updated_at DATETIME NOT NULL
+        )
+    """,
+    """
+        CREATE TABLE state_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            instance_id VARCHAR(255) NOT NULL DEFAULT 'default',
+            entity_id VARCHAR(255) NOT NULL,
+            old_state VARCHAR(255),
+            new_state VARCHAR(255) NOT NULL,
+            timestamp DATETIME NOT NULL,
+            context JSON
+        )
+    """,
+)
+
+
+async def _add_legacy_tables(session) -> None:
+    for ddl in _LEGACY_TABLES_DDL:
+        await session.execute(text(ddl))
+
 
 @pytest.fixture
 async def v3_database(tmp_path):
@@ -248,6 +304,7 @@ async def test_automatic_migration_on_init(tmp_path):
 
     # Manually set version to 3
     async with database.async_session() as session:
+        await _add_legacy_tables(session)
         await session.execute(text("DELETE FROM schema_version"))
         v3_version = DatabaseVersion(
             version=3,
@@ -281,6 +338,14 @@ async def test_automatic_migration_on_init(tmp_path):
             text("SELECT name FROM sqlite_master WHERE type='table' AND name='runtime_config'")
         )
         assert result.scalar() == "runtime_config"
+
+        # Migrations still upgrade the legacy tables an old database keeps
+        entity_cols = {row[1] for row in await session.execute(text("PRAGMA table_info(entities)"))}
+        assert "healing_suppressed" in entity_cols  # v6
+        integration_cols = {
+            row[1] for row in await session.execute(text("PRAGMA table_info(integrations)"))
+        }
+        assert "iot_class" in integration_cols  # v12
 
     await database.close()
 
@@ -427,6 +492,62 @@ class TestMigrationRegistry:
 
 
 @pytest.mark.asyncio
+async def test_v6_migration_skips_missing_entities_table(fresh_database):
+    """v5 -> v6 still records v6 when the (unmodelled) entities table is absent."""
+    from ha_boss.core.migrations.v6_add_healing_suppression import migrate_v5_to_v6
+
+    await fresh_database.init_db()
+    async with fresh_database.async_session() as session:
+        await session.execute(text("DELETE FROM schema_version"))
+        session.add(DatabaseVersion(version=5, applied_at=datetime.now(UTC), description="v5"))
+        await session.commit()
+
+    async with fresh_database.async_session() as session:
+        await migrate_v5_to_v6(session)
+
+    async with fresh_database.async_session() as session:
+        tables = {
+            row[0]
+            for row in await session.execute(
+                text("SELECT name FROM sqlite_master WHERE type = 'table'")
+            )
+        }
+        versions = {
+            row[0] for row in await session.execute(text("SELECT version FROM schema_version"))
+        }
+    assert "entities" not in tables
+    assert 6 in versions
+
+
+@pytest.mark.asyncio
+async def test_v12_migration_skips_missing_integrations_table(fresh_database):
+    """v11 -> v12 still records v12 when the (unmodelled) integrations table is absent."""
+    from ha_boss.core.migrations.v12_integration_iot_class import migrate_v11_to_v12
+
+    await fresh_database.init_db()
+    async with fresh_database.async_session() as session:
+        await session.execute(text("DELETE FROM schema_version"))
+        session.add(DatabaseVersion(version=11, applied_at=datetime.now(UTC), description="v11"))
+        await session.commit()
+
+    async with fresh_database.async_session() as session:
+        await migrate_v11_to_v12(session)
+
+    async with fresh_database.async_session() as session:
+        tables = {
+            row[0]
+            for row in await session.execute(
+                text("SELECT name FROM sqlite_master WHERE type = 'table'")
+            )
+        }
+        versions = {
+            row[0] for row in await session.execute(text("SELECT version FROM schema_version"))
+        }
+    assert "integrations" not in tables
+    assert 12 in versions
+
+
+@pytest.mark.asyncio
 async def test_migration_creates_backup(tmp_path):
     """Test that migration creates a backup file."""
     db_path = tmp_path / "test_backup.db"
@@ -437,6 +558,7 @@ async def test_migration_creates_backup(tmp_path):
 
     # Manually set version to 3 to trigger migrations
     async with database.async_session() as session:
+        await _add_legacy_tables(session)
         await session.execute(text("DELETE FROM schema_version"))
         v3_version = DatabaseVersion(
             version=3,

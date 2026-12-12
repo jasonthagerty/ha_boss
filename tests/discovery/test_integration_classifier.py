@@ -25,7 +25,6 @@ def _make_classifier(*, manifests, registry, config=None) -> IntegrationClassifi
     return IntegrationClassifier(
         ha_client=ha_client,
         config=config or _config(),
-        database=None,
         instance_id="default",
     )
 

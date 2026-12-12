@@ -19,10 +19,7 @@ import logging
 from typing import Any
 from urllib.parse import quote
 
-from sqlalchemy import update
-
 from ha_boss.core.config import Config
-from ha_boss.core.database import Database, Integration
 from ha_boss.core.ha_client import HomeAssistantClient
 
 logger = logging.getLogger(__name__)
@@ -35,7 +32,6 @@ class IntegrationClassifier:
         self,
         ha_client: HomeAssistantClient,
         config: Config,
-        database: Database | None = None,
         instance_id: str = "default",
     ) -> None:
         """Initialise the classifier.
@@ -43,13 +39,10 @@ class IntegrationClassifier:
         Args:
             ha_client: HA client used for the manifest / entity-registry WS calls.
             config: HA Boss configuration (reads ``monitoring.cloud_handling``).
-            database: Optional database; when provided, discovered iot_class values
-                are persisted onto the ``integrations`` rows for visibility.
             instance_id: Home Assistant instance identifier.
         """
         self.ha_client = ha_client
         self.config = config
-        self.database = database
         self.instance_id = instance_id
 
         # entity_id -> iot_class (e.g. "cloud_polling"); only populated entries kept
@@ -116,9 +109,6 @@ class IntegrationClassifier:
             f"classified across {len(domain_iot)} integrations ({cloud_count} cloud)"
         )
 
-        if manifests is not None and self.database is not None:
-            await self._persist_iot_classes(domain_iot)
-
         return len(entity_iot)
 
     def iot_class_for(self, entity_id: str) -> str | None:
@@ -162,22 +152,3 @@ class IntegrationClassifier:
             return False
         iot_class = self._entity_iot_class.get(entity_id)
         return iot_class in set(self.config.monitoring.cloud_handling.iot_classes)
-
-    async def _persist_iot_classes(self, domain_iot: dict[str, str]) -> None:
-        """Best-effort: write iot_class onto existing integration rows by domain."""
-        if self.database is None:
-            return
-        try:
-            async with self.database.async_session() as session:
-                for domain, iot_class in domain_iot.items():
-                    await session.execute(
-                        update(Integration)
-                        .where(
-                            Integration.instance_id == self.instance_id,
-                            Integration.domain == domain,
-                        )
-                        .values(iot_class=iot_class)
-                    )
-                await session.commit()
-        except Exception as e:  # pragma: no cover - persistence is non-critical
-            logger.debug(f"[{self.instance_id}] Failed to persist iot_class values: {e}")

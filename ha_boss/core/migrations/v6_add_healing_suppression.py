@@ -33,24 +33,29 @@ async def migrate_v5_to_v6(session: AsyncSession) -> None:
         connection = await session.connection()
 
         # Add healing_suppressed column to entities table
-        # SQLite doesn't support IF NOT EXISTS for columns, so we check first
+        # SQLite doesn't support IF NOT EXISTS for columns, so we check first.
+        # PRAGMA table_info returns no rows when the table doesn't exist (the
+        # entities table is no longer modelled, so it may be absent): skip then.
         result = await connection.execute(text("PRAGMA table_info(entities)"))
         columns = [row[1] for row in result.fetchall()]
 
-        if "healing_suppressed" not in columns:
-            await connection.execute(text("""
-                ALTER TABLE entities ADD COLUMN healing_suppressed BOOLEAN NOT NULL DEFAULT 0
-            """))
-            logger.info("Added healing_suppressed column to entities table")
+        if not columns:
+            logger.warning("Table entities does not exist, skipping healing_suppressed column")
         else:
-            logger.info("healing_suppressed column already exists")
+            if "healing_suppressed" not in columns:
+                await connection.execute(text("""
+                    ALTER TABLE entities ADD COLUMN healing_suppressed BOOLEAN NOT NULL DEFAULT 0
+                """))
+                logger.info("Added healing_suppressed column to entities table")
+            else:
+                logger.info("healing_suppressed column already exists")
 
-        # Create index for faster lookup of suppressed entities per instance
-        await connection.execute(text("""
-            CREATE INDEX IF NOT EXISTS ix_entities_healing_suppressed
-            ON entities(instance_id, healing_suppressed)
-        """))
-        logger.info("Created index for healing_suppressed")
+            # Create index for faster lookup of suppressed entities per instance
+            await connection.execute(text("""
+                CREATE INDEX IF NOT EXISTS ix_entities_healing_suppressed
+                ON entities(instance_id, healing_suppressed)
+            """))
+            logger.info("Created index for healing_suppressed")
 
         # Update schema version
         from sqlalchemy import select
