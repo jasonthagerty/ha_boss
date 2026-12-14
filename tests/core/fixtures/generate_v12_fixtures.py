@@ -1,4 +1,4 @@
-"""Generate the v12 database fixtures used by tests/core/test_db_upgrade.py.
+"""Generate the v12 database fixtures used by tests/core/test_migrations.py.
 
 The fixtures are plain-SQL snapshots of databases written by HA Boss before the schema
 was squashed into v13. The code that wrote them (create_all against the v12 ORM, and

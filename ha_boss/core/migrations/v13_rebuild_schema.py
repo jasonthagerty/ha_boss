@@ -14,7 +14,10 @@ rebuilds every table to the current ORM models, in one transaction:
   is dropped. If the old table has an instance_id column (multi-instance support,
   removed), only the 'default' rows are kept: every other instance id was orphaned.
   A NOT NULL column the old table lacks is filled from its scalar ORM default, or
-  the migration fails (and rolls back) rather than guess.
+  the migration fails (and rolls back) rather than guess. Old tables may lack the
+  unique indexes the new ones have (upgraded databases never got some), so for each
+  unique key only the row with the lowest id is copied; the rest are logged and
+  dropped.
 - schema_version is kept as is and gets the v13 row.
 
 No ORM table has a foreign key; the legacy tables that do are dropped first. Foreign
@@ -26,7 +29,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import Connection, Table, text
+from sqlalchemy import Connection, Index, Table, UniqueConstraint, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.schema import ScalarElementColumnDefault
 
@@ -66,6 +69,15 @@ def _fill_values(table: Table, old_columns: set[str]) -> dict[str, Any]:
             "counterpart in the v12 table and no default"
         )
     return fill
+
+
+def _unique_keys(table: Table) -> list[list[str]]:
+    """Column lists of the table's unique indexes and constraints (not its primary key)."""
+    keys: list[list[str]] = []
+    for item in [*table.indexes, *table.constraints]:
+        if (isinstance(item, Index) and item.unique) or isinstance(item, UniqueConstraint):
+            keys.append([c.name for c in item.columns])
+    return keys
 
 
 def _rebuild(conn: Connection) -> None:
@@ -117,24 +129,40 @@ def _rebuild(conn: Connection) -> None:
         fill = fills[table.name]
         target = ", ".join(_quote(c) for c in [*cols, *fill])
         source = ", ".join([*(_quote(c) for c in cols), *(f":fill_{c}" for c in fill)])
-        where = ""
+        instance_filter = "1"
         if "instance_id" in old_columns[table.name]:
-            where = f" WHERE instance_id = '{KEPT_INSTANCE_ID}'"
+            instance_filter = f"instance_id = '{KEPT_INSTANCE_ID}'"
+        # One row per unique key: the one with the lowest id
+        dedup = "".join(
+            f" AND id IN (SELECT MIN(id) FROM {_quote(aside)} WHERE {instance_filter} "
+            f"GROUP BY {', '.join(_quote(c) for c in key)})"
+            for key in _unique_keys(table)
+        )
         conn.execute(
             text(
                 f"INSERT INTO {_quote(table.name)} ({target}) "
-                f"SELECT {source} FROM {_quote(aside)}{where}"
+                f"SELECT {source} FROM {_quote(aside)} WHERE {instance_filter}{dedup}"
             ),
             {f"fill_{c}": v for c, v in fill.items()},
         )
 
         total = conn.exec_driver_sql(f"SELECT COUNT(*) FROM {_quote(aside)}").scalar_one()
+        in_scope = conn.exec_driver_sql(
+            f"SELECT COUNT(*) FROM {_quote(aside)} WHERE {instance_filter}"
+        ).scalar_one()
         kept = conn.exec_driver_sql(f"SELECT COUNT(*) FROM {_quote(table.name)}").scalar_one()
         conn.exec_driver_sql(f"DROP TABLE {_quote(aside)}")
         dropped = set(old_columns[table.name]) - set(cols)
+        notes = []
+        if total > in_scope:
+            notes.append(f"{total - in_scope} under other instance ids")
+        if in_scope > kept:
+            notes.append(f"{in_scope - kept} duplicates")
+        if dropped:
+            notes.append(f"columns {', '.join(sorted(dropped))}")
         logger.info(
             f"  rebuilt {table.name}: kept {kept} of {total} rows"
-            + (f" (dropped columns: {', '.join(sorted(dropped))})" if dropped else "")
+            + (f" (dropped {'; '.join(notes)})" if notes else "")
         )
 
 

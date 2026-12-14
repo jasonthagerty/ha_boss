@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, Index, Integer, String, Text, select
+from sqlalchemy import JSON, Boolean, DateTime, Float, Index, Integer, String, Text, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -331,10 +331,10 @@ class Database:
     async def init_db(self) -> None:
         """Initialize the database: create a fresh one, or upgrade an existing one.
 
-        A new database (no schema_version row) gets the current schema and is stamped
+        A new, empty database gets the current schema and is stamped
         CURRENT_DB_VERSION. An older one is backed up and migrated first; one older
-        than OLDEST_UPGRADABLE_DB_VERSION is refused. A database newer than this
-        release is left alone (validate_version() reports it).
+        than OLDEST_UPGRADABLE_DB_VERSION, one newer than this release, and one with
+        tables but no schema version are refused without being changed.
 
         Raises:
             DatabaseError: If the database can't be upgraded or initialization fails
@@ -346,7 +346,14 @@ class Database:
             # Migrate before create_all: the v13 rebuild must see the old tables as
             # they are, not alongside empty ones create_all would add.
             current_version = await self.get_version()
-            if current_version is not None and current_version < CURRENT_DB_VERSION:
+            if current_version is None:
+                await self._check_empty()
+            elif current_version > CURRENT_DB_VERSION:
+                raise DatabaseError(
+                    f"Database {self.db_path} is too new (v{current_version}, this HA Boss "
+                    f"supports v{CURRENT_DB_VERSION}). Update HA Boss."
+                )
+            elif current_version < CURRENT_DB_VERSION:
                 await self._run_migrations(current_version)
 
             # Create any missing tables (all of them for a new database)
@@ -359,6 +366,31 @@ class Database:
             raise
         except Exception as e:
             raise DatabaseError(f"Failed to initialize database: {e}") from e
+
+    async def _check_empty(self) -> None:
+        """Refuse a database that has tables but no schema version.
+
+        create_all would skip its existing tables and the database would be stamped
+        current without matching the current schema.
+
+        Raises:
+            DatabaseError: If the database has any table besides schema_version
+        """
+        async with self.engine.connect() as conn:
+            result = await conn.execute(
+                text(
+                    "SELECT name FROM sqlite_master WHERE type = 'table' "
+                    "AND name NOT LIKE 'sqlite_%' AND name != :version_table ORDER BY name"
+                ),
+                {"version_table": DatabaseVersion.__tablename__},
+            )
+            tables = [name for (name,) in result]
+        if tables:
+            raise DatabaseError(
+                f"Database {self.db_path} has tables ({', '.join(tables)}) but no schema "
+                "version, so HA Boss can't tell how to upgrade it. Point database.path at "
+                "another file, or delete this one and let HA Boss create a new one."
+            )
 
     async def _ensure_version(self) -> None:
         """Ensure database version is set (initialize if new database)."""
@@ -489,18 +521,20 @@ class Database:
         """Get current database schema version.
 
         Returns:
-            Current version number or None if not initialized
+            Current version number, or None if schema_version is missing or empty
         """
-        try:
-            async with self.async_session() as session:
-                result = await session.execute(
-                    select(DatabaseVersion).order_by(DatabaseVersion.version.desc())
-                )
-                version_record = result.scalars().first()
-                return version_record.version if version_record else None
-        except Exception:
-            # Table doesn't exist yet
-            return None
+        async with self.async_session() as session:
+            exists = await session.scalar(
+                text("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = :name"),
+                {"name": DatabaseVersion.__tablename__},
+            )
+            if not exists:
+                return None
+            result = await session.execute(
+                select(DatabaseVersion).order_by(DatabaseVersion.version.desc())
+            )
+            version_record = result.scalars().first()
+            return version_record.version if version_record else None
 
     async def validate_version(self) -> tuple[bool, str]:
         """Validate database schema version.

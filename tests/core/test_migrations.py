@@ -389,6 +389,54 @@ class TestUpgradeFromV12:
             ("monitoring.grace_period_seconds", "dashboard")
         ]
 
+    async def test_duplicate_rows_keep_the_lowest_id(
+        self, upgraded_v12_db: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Upgraded databases lack some unique indexes v13 adds: copy one row per key."""
+        tables = (
+            "automation_entities",
+            "scene_entities",
+            "script_entities",
+            "automations",
+            "scenes",
+            "scripts",
+        )
+        conn = sqlite3.connect(upgraded_v12_db)
+        # The junction tables never had a unique index there; drop the registry
+        # tables' (instance_id, entity_id) one too, to cover their entity_id key.
+        for table in ("automations", "scenes", "scripts"):
+            conn.execute(f"DROP INDEX ix_{table}_instance_entity")
+        expected = {}
+        for table in tables:
+            columns = ", ".join(c.name for c in Base.metadata.tables[table].columns)
+            expected[table] = conn.execute(
+                f"SELECT {columns} FROM {table} WHERE instance_id = 'default' ORDER BY id"
+            ).fetchall()
+            # A later copy of every 'default' row, with a different discovered_at
+            copied = [c for c in _columns(upgraded_v12_db, table) if c != "id"]
+            values = ["datetime()" if c == "discovered_at" else c for c in copied]
+            conn.execute(
+                f"INSERT INTO {table} ({', '.join(copied)}) "
+                f"SELECT {', '.join(values)} FROM {table} WHERE instance_id = 'default'"
+            )
+        conn.commit()
+        conn.close()
+
+        caplog.set_level("INFO", logger="ha_boss.core.migrations.v13_rebuild_schema")
+        db = await init_database(upgraded_v12_db)
+        await db.close()
+
+        assert _versions(upgraded_v12_db)[-1] == CURRENT_DB_VERSION
+        for table in tables:
+            columns = ", ".join(c.name for c in Base.metadata.tables[table].columns)
+            rows = _query(upgraded_v12_db, f"SELECT {columns} FROM {table} ORDER BY id")
+            assert rows == expected[table]  # the originals, not the later copies
+            assert any(
+                r.message.startswith(f"  rebuilt {table}:")
+                and f"{len(expected[table])} duplicates" in r.message
+                for r in caplog.records
+            ), table
+
 
 def _drop_column(db_path: Path, table: str, column: str) -> None:
     """Recreate a table without one column (portable to SQLite < 3.35)."""
@@ -430,7 +478,8 @@ async def test_refuses_databases_older_than_v12(tmp_path: Path, version: int) ->
     assert _backups(db_path) == []
 
 
-async def test_database_newer_than_current_is_reported_too_new(tmp_path: Path) -> None:
+async def test_refuses_database_newer_than_current(tmp_path: Path) -> None:
+    """Refused before create_all: a table the newer schema dropped isn't recreated."""
     db_path = tmp_path / "ha_boss.db"
     db = await init_database(db_path)
     await db.close()
@@ -439,18 +488,66 @@ async def test_database_newer_than_current_is_reported_too_new(tmp_path: Path) -
         "INSERT INTO schema_version (version, applied_at) VALUES (?, '2027-01-01 00:00:00')",
         (CURRENT_DB_VERSION + 1,),
     )
+    conn.execute("DROP TABLE runtime_config")
     conn.commit()
     conn.close()
     before = _schema(db_path)
 
-    db = await init_database(db_path)
-    is_valid, message = await db.validate_version()
+    db = Database(db_path)
+    with pytest.raises(DatabaseError, match=f"too new \\(v{CURRENT_DB_VERSION + 1}"):
+        await db.init_db()
     await db.close()
 
-    assert not is_valid
-    assert "too new" in message
+    assert _schema(db_path) == before
+    assert "runtime_config" not in _tables(db_path)
+    assert _backups(db_path) == []
+
+
+@pytest.mark.parametrize("setup", ["empty_version_table", "no_version_table", "legacy_only"])
+async def test_refuses_unversioned_database_with_tables(tmp_path: Path, setup: str) -> None:
+    """Tables without a schema version can't be stamped current (or upgraded)."""
+    db_path = tmp_path / "ha_boss.db"
+    conn = sqlite3.connect(db_path)
+    if setup == "legacy_only":
+        conn.execute("CREATE TABLE state_history (id INTEGER PRIMARY KEY, entity_id TEXT)")
+    else:
+        conn.close()
+        _load_fixture("db_v12_upgraded.sql", db_path)
+        conn = sqlite3.connect(db_path)
+        if setup == "empty_version_table":
+            conn.execute("DELETE FROM schema_version")
+        else:
+            conn.execute("DROP TABLE schema_version")
+    conn.commit()
+    conn.close()
+    before = _schema(db_path)
+
+    db = Database(db_path)
+    with pytest.raises(DatabaseError, match="no schema version"):
+        await db.init_db()
+    await db.close()
+
     assert _schema(db_path) == before
     assert _backups(db_path) == []
+
+
+async def test_empty_schema_version_table_alone_is_a_fresh_install(
+    tmp_path: Path, fresh_schema: dict[str, Any]
+) -> None:
+    db_path = tmp_path / "ha_boss.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE schema_version (id INTEGER NOT NULL, version INTEGER NOT NULL, "
+        "applied_at DATETIME NOT NULL, description VARCHAR(255), PRIMARY KEY (id), "
+        "UNIQUE (version))"
+    )
+    conn.close()
+
+    db = await init_database(db_path)
+    await db.close()
+
+    assert _versions(db_path) == [CURRENT_DB_VERSION]
+    assert _schema(db_path) == fresh_schema
 
 
 async def test_fresh_install_stamps_current_version(
