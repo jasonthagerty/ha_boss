@@ -27,11 +27,12 @@ loses only the alert history.
 
 | Database | What happens |
 |----------|--------------|
-| New (no `schema_version` row) | Tables created from the ORM models, stamped `CURRENT_DB_VERSION` |
+| Empty (no tables, or only an empty `schema_version`) | Tables created from the ORM models, stamped `CURRENT_DB_VERSION` |
+| Tables but no `schema_version` row | Startup fails without changing it (it can't be stamped or upgraded) |
 | At `CURRENT_DB_VERSION` | Nothing |
 | Older, at least `OLDEST_UPGRADABLE_DB_VERSION` (v12) | Backed up to `<name>_v<N>_backup_<YYYYMMDD_HHMMSS>.db` next to it, then migrated |
 | Older than v12 | Startup fails with a `DatabaseError` explaining the options below |
-| Newer than this release | Startup fails: "Database too new" |
+| Newer than this release | Startup fails ("too new") without changing it |
 
 ## v13: the schema squash
 
@@ -50,8 +51,23 @@ schema in a single transaction:
 3. A `schema_version` row for v13 is added.
 
 If any step fails, the transaction rolls back and the database is left at v12; the
-backup taken before is named in the log. Dropping tables doesn't shrink the file; stop
-HA Boss and run `sqlite3 /data/ha_boss.db VACUUM` to reclaim the space.
+backup taken before is named in the log. Dropping tables doesn't shrink the file. To
+reclaim the space, stop HA Boss and VACUUM it. On the host, if `sqlite3` is installed:
+
+```bash
+docker compose stop haboss
+sqlite3 ./data/ha_boss.db VACUUM
+docker compose start haboss
+```
+
+The image has no `sqlite3` binary, but its Python can do it:
+
+```bash
+docker compose stop haboss
+docker compose run --rm --no-deps --entrypoint python haboss \
+  -c "import sqlite3; sqlite3.connect('/data/ha_boss.db').execute('VACUUM')"
+docker compose start haboss
+```
 
 ### Databases older than v12
 
