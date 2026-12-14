@@ -495,6 +495,63 @@ class TestHABossServiceStop:
         assert "Background task periodic_heartbeat failed during shutdown: boom" in caplog.text
 
 
+class TestStopDuringStartup:
+    """stop() while start() is still running ends in one clean, stopped state."""
+
+    @staticmethod
+    async def _start_and_stop(
+        service: HABossService, init_error: Exception | None = None
+    ) -> tuple[list[Any], MagicMock, MagicMock]:
+        gate = asyncio.Event()
+
+        async def slow_init() -> None:
+            await gate.wait()  # e.g. waiting for Home Assistant
+            if init_error is not None:
+                raise init_error
+
+        db = MagicMock(init_db=AsyncMock(), close=AsyncMock())
+        db.validate_version = AsyncMock(return_value=(True, "current"))
+        with (
+            patch("ha_boss.service.main.Database", return_value=db),
+            patch.object(service, "_initialize_components", new=slow_init),
+            patch.object(service, "_start_background_tasks") as start_tasks,
+        ):
+            starter = asyncio.create_task(service.start())
+            for _ in range(3):
+                await asyncio.sleep(0)
+            assert service.state == ServiceState.STARTING
+            stopper = asyncio.create_task(service.stop())
+            for _ in range(3):
+                await asyncio.sleep(0)
+            gate.set()
+            results = await asyncio.gather(starter, stopper, return_exceptions=True)
+        return results, db, start_tasks
+
+    @pytest.mark.asyncio
+    async def test_startup_aborts_into_one_cleanup(self, service: HABossService) -> None:
+        """Regression: stop() cleaned up while start() carried on, which then spawned
+        background tasks and set RUNNING after STOPPED."""
+        results, db, start_tasks = await self._start_and_stop(service)
+
+        assert results == [None, None]
+        assert service.state == ServiceState.STOPPED
+        start_tasks.assert_not_called()
+        db.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_startup_failure_while_stopping(self, service: HABossService) -> None:
+        """start() failing while stop() waits: one cleanup, the error still raised."""
+        results, db, start_tasks = await self._start_and_stop(
+            service, init_error=RuntimeError("HA unreachable")
+        )
+
+        assert isinstance(results[0], RuntimeError)
+        assert results[1] is None
+        assert service.state == ServiceState.ERROR
+        start_tasks.assert_not_called()
+        db.close.assert_awaited_once()
+
+
 class TestRunForever:
     """run_forever() returns only once shutdown has finished cleaning up."""
 

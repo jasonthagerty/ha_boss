@@ -59,6 +59,10 @@ _DISCOVERY_FAILURE_NOTIFY_SECONDS = 180.0
 _DISCOVERY_FAILURE_CONTEXT_NAME = "entity_discovery"
 
 
+class _StartupAbortedError(Exception):
+    """stop() was called while start() was still running."""
+
+
 class ServiceState:
     """Service lifecycle states."""
 
@@ -356,9 +360,14 @@ class HABossService:
                 logger.error(f"Database schema version error: {message}")
                 raise DatabaseError(message)
             logger.info(f"✓ Database initialized ({message})")
+            if self._shutdown_event.is_set():
+                raise _StartupAbortedError
 
             # 2. Connect to Home Assistant and initialize components
             await self._initialize_components()
+            # No await from here to RUNNING, so a stop() can't slip in after this check
+            if self._shutdown_event.is_set():
+                raise _StartupAbortedError
 
             # 3. Start background tasks
             logger.info("Starting background tasks...")
@@ -372,6 +381,11 @@ class HABossService:
             self.state = ServiceState.RUNNING
             logger.info("✅ HA Boss service started successfully")
             logger.info(f"Mode: {self.config.mode}")
+
+        except _StartupAbortedError:
+            logger.info("Shutdown requested during startup; stopping")
+            await self._cleanup()
+            self.state = ServiceState.STOPPED
 
         except Exception as e:
             self.state = ServiceState.ERROR
@@ -1018,8 +1032,21 @@ class HABossService:
                 )
 
     async def stop(self) -> None:
-        """Gracefully stop the HA Boss service."""
-        if self.state not in (ServiceState.RUNNING, ServiceState.STARTING):
+        """Gracefully stop the HA Boss service.
+
+        During startup this only asks start() to abort at its next step and waits for
+        the cleanup it then runs: stopping components while start() is still creating
+        and wiring them would race it (tasks spawned after cleanup, RUNNING after
+        STOPPED).
+        """
+        if self.state == ServiceState.STARTING:
+            logger.info("Stopping HA Boss service (startup in progress)...")
+            self._shutdown_event.set()
+            await self._cleanup_done.wait()
+            logger.info("HA Boss service stopped")
+            return
+
+        if self.state != ServiceState.RUNNING:
             logger.warning(f"Service not running (state: {self.state})")
             return
 
