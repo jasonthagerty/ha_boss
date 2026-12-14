@@ -384,8 +384,15 @@ class HABossService:
 
         except _StartupAbortedError:
             logger.info("Shutdown requested during startup; stopping")
+            self.state = ServiceState.STOPPING
             await self._cleanup()
             self.state = ServiceState.STOPPED
+
+        except asyncio.CancelledError:
+            # Not an Exception: without this a stop() waiting on _cleanup_done hangs
+            self.state = ServiceState.ERROR
+            await asyncio.shield(self._cleanup())
+            raise
 
         except Exception as e:
             self.state = ServiceState.ERROR
@@ -1173,6 +1180,8 @@ class HABossService:
         # asyncio.run() cancel the unfinished cleanup (health monitor, HA client and
         # database never closed), so wait for it.
         await self._cleanup_done.wait()
+        # Let the signal's stop() task finish (it logs the final line) before returning.
+        await asyncio.gather(*stop_tasks, return_exceptions=True)
 
         logger.info("Service run completed")
 

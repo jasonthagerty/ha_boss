@@ -551,6 +551,35 @@ class TestStopDuringStartup:
         start_tasks.assert_not_called()
         db.close.assert_awaited_once()
 
+    @pytest.mark.asyncio
+    async def test_cancelled_startup_does_not_hang_stop(self, service: HABossService) -> None:
+        """start() cancelled mid-way: it cleans up, so a waiting stop() returns."""
+        gate = asyncio.Event()
+
+        async def slow_init() -> None:
+            await gate.wait()
+
+        db = MagicMock(init_db=AsyncMock(), close=AsyncMock())
+        db.validate_version = AsyncMock(return_value=(True, "current"))
+        with (
+            patch("ha_boss.service.main.Database", return_value=db),
+            patch.object(service, "_initialize_components", new=slow_init),
+            patch.object(service, "_start_background_tasks"),
+        ):
+            starter = asyncio.create_task(service.start())
+            for _ in range(3):
+                await asyncio.sleep(0)
+            stopper = asyncio.create_task(service.stop())
+            for _ in range(3):
+                await asyncio.sleep(0)
+            starter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await starter
+            await asyncio.wait_for(stopper, timeout=2)
+
+        assert service.state == ServiceState.ERROR
+        db.close.assert_awaited_once()
+
 
 class TestRunForever:
     """run_forever() returns only once shutdown has finished cleaning up."""

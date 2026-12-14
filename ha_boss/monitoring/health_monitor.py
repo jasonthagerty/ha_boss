@@ -371,7 +371,8 @@ class HealthMonitor:
             # If issue was reported, report recovery
             if entity_id in self._reported_issues:
                 await self._report_recovery(entity_state, tracked_type)
-                self._reported_issues.remove(entity_id)
+                # discard: forget_entities may have dropped it during the await
+                self._reported_issues.discard(entity_id)
             elif entity_id in self._reporting:
                 # Its alert is still being sent; the reporter clears it once sent
                 logger.debug(f"Entity {entity_id} recovered while its alert was being sent")
