@@ -1168,7 +1168,17 @@ class TestReportRacingEviction:
     async def test_evicted_and_readded_during_report_keeps_new_episode(
         self, health_monitor: HealthMonitor, mock_state_tracker: StateTracker
     ) -> None:
-        """Evicted then re-added within one send: the new episode isn't marked reported."""
+        """Evicted then re-added within one send: the new episode isn't marked reported.
+
+        The reported episode ended, so its alert is cleared through a recovery report.
+        """
+        reported: list[HealthIssue] = []
+
+        async def on_issue(issue: HealthIssue) -> None:
+            reported.append(issue)
+
+        health_monitor.on_issue_detected = on_issue
+        health_monitor._persist_health_event = AsyncMock()  # type: ignore[method-assign]
         state = EntityState("sensor.flip", "unavailable", datetime.now(UTC))
         health_monitor._issue_tracker["sensor.flip"] = (
             "unavailable",
@@ -1189,6 +1199,7 @@ class TestReportRacingEviction:
 
         assert "sensor.flip" not in health_monitor._reported_issues
         assert health_monitor._issue_tracker["sensor.flip"] == ("unavailable", restarted)
+        assert [(i.entity_id, i.issue_type) for i in reported] == [("sensor.flip", "recovered")]
 
     @pytest.mark.asyncio
     async def test_still_monitored_is_marked_reported(
@@ -1205,3 +1216,111 @@ class TestReportRacingEviction:
         await health_monitor._handle_detected_issue(state, "unavailable")
 
         assert "sensor.here" in health_monitor._reported_issues
+
+
+class TestRecoveryRacingReport:
+    """An entity that recovers while its alert is being sent doesn't keep the alert.
+
+    Each test drives the real monitor callback into the service handler, with an
+    escalator whose notify runs another state check before it returns: the
+    interleaving of a recovery event arriving while the HA notification and
+    mobile push are still being sent.
+    """
+
+    @staticmethod
+    def _wire(
+        health_monitor: HealthMonitor, mock_state_tracker: StateTracker
+    ) -> tuple[AsyncMock, list[str]]:
+        service = HABossService(
+            Config(
+                home_assistant={"url": "http://localhost:8123", "token": "test_token"},
+                notifications={"on_issue_detected": True},
+            )
+        )
+        calls: list[str] = []
+        escalation = AsyncMock()
+        escalation.dismiss_issue_detected.side_effect = lambda entity_id: calls.append(
+            f"dismiss:{entity_id}"
+        )
+        service.escalation_manager = escalation
+        service.state_tracker = mock_state_tracker
+        mock_state_tracker.is_entity_monitored = AsyncMock(return_value=True)
+        health_monitor.on_issue_detected = service._on_health_issue
+        health_monitor._persist_health_event = AsyncMock()  # type: ignore[method-assign]
+        health_monitor._issue_tracker["sensor.test"] = (
+            "unavailable",
+            datetime.now(UTC) - timedelta(hours=1),
+        )
+        return escalation, calls
+
+    @staticmethod
+    def _state(value: str) -> EntityState:
+        return EntityState(entity_id="sensor.test", state=value, last_updated=datetime.now(UTC))
+
+    @pytest.mark.asyncio
+    async def test_recovery_during_send_dismisses_after_sending(
+        self, health_monitor: HealthMonitor, mock_state_tracker: StateTracker
+    ) -> None:
+        """Regression: the recovery found the issue not yet marked reported, took it
+        for a recovery inside the grace period and cleared nothing; the alert
+        created right after stayed up for good."""
+        escalation, calls = self._wire(health_monitor, mock_state_tracker)
+
+        async def notify(_issue: HealthIssue) -> None:
+            calls.append("notify:start")
+            await health_monitor.check_entity_state(self._state("on"))  # recovers
+            calls.append("notify:end")
+
+        escalation.notify_issue_detected.side_effect = notify
+
+        await health_monitor.check_entity_state(self._state("unavailable"))
+
+        assert calls == ["notify:start", "notify:end", "dismiss:sensor.test"]
+        assert "sensor.test" not in health_monitor._reported_issues
+        assert "sensor.test" not in health_monitor._issue_tracker
+
+        # A later healthy update has nothing left to clear (no second dismissal)
+        await health_monitor.check_entity_state(self._state("on"))
+        assert calls.count("dismiss:sensor.test") == 1
+
+    @pytest.mark.asyncio
+    async def test_recovered_and_failed_again_during_send_is_dismissed(
+        self, health_monitor: HealthMonitor, mock_state_tracker: StateTracker
+    ) -> None:
+        """The reported episode ended mid-send; a new one starts its own grace period."""
+        escalation, calls = self._wire(health_monitor, mock_state_tracker)
+
+        async def notify(_issue: HealthIssue) -> None:
+            await health_monitor.check_entity_state(self._state("on"))
+            await health_monitor.check_entity_state(self._state("unavailable"))
+
+        escalation.notify_issue_detected.side_effect = notify
+
+        await health_monitor.check_entity_state(self._state("unavailable"))
+
+        assert calls == ["dismiss:sensor.test"]
+        assert "sensor.test" not in health_monitor._reported_issues
+        _, first_detected = health_monitor._issue_tracker["sensor.test"]
+        assert (datetime.now(UTC) - first_detected).total_seconds() < 5
+
+    @pytest.mark.asyncio
+    async def test_check_during_send_does_not_alert_twice(
+        self, health_monitor: HealthMonitor, mock_state_tracker: StateTracker
+    ) -> None:
+        """Another check of the still-unhealthy entity mid-send doesn't re-send."""
+        escalation, calls = self._wire(health_monitor, mock_state_tracker)
+        sends = 0
+
+        async def notify(_issue: HealthIssue) -> None:
+            nonlocal sends
+            sends += 1
+            if sends == 1:
+                await health_monitor.check_entity_state(self._state("unknown"))
+
+        escalation.notify_issue_detected.side_effect = notify
+
+        await health_monitor.check_entity_state(self._state("unavailable"))
+
+        assert sends == 1
+        assert calls == []
+        assert "sensor.test" in health_monitor._reported_issues

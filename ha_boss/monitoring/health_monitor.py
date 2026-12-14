@@ -62,6 +62,10 @@ class HealthMonitor:
         # Track previously reported issues to avoid duplicate notifications
         self._reported_issues: set[str] = set()  # entity_id
 
+        # Entities whose issue is being reported right now (the alert is still
+        # being sent); see _handle_detected_issue.
+        self._reporting: set[str] = set()  # entity_id
+
         # Settling window: while set, issues are tracked but never reported.
         # After a reconnect the cached view of the world is stale and Home
         # Assistant is still repopulating entities, so anything "unavailable"
@@ -290,22 +294,36 @@ class HealthMonitor:
                 # Still in grace period, don't report yet
                 return
 
-            # Grace period elapsed - report if not already reported
-            if entity_id not in self._reported_issues:
-                await self._report_issue(entity_state, issue_type, first_detected)
+            # Grace period elapsed - report if not already reported (or being reported:
+            # another check of the entity while its alert is still going out)
+            if entity_id not in self._reported_issues and entity_id not in self._reporting:
+                self._reporting.add(entity_id)
+                try:
+                    await self._report_issue(entity_state, issue_type, first_detected)
+                finally:
+                    self._reporting.discard(entity_id)
                 # Invariant: an entity is in _reported_issues only while its reported
                 # episode is still tracked and the entity still monitored. _report_issue
-                # awaits, and a discovery refresh may evict the entity meanwhile
-                # (forget_entities drops the episode; the service dismisses the alert
-                # after sending, see HABossService._on_health_issue) and maybe re-add it
-                # as a new episode (different first_detected). So re-check both here.
+                # awaits (the alert is being sent), and meanwhile:
+                # - a discovery refresh may evict the entity (forget_entities drops the
+                #   episode; the service dismisses the alert after sending, see
+                #   HABossService._on_health_issue) and maybe re-add it;
+                # - the entity may recover. _handle_recovery then ends the episode but
+                #   reports no recovery, since the issue isn't marked reported yet; a
+                #   dismissal then would also precede the alert it is meant to clear.
+                # So re-check both here, once the alert exists.
                 tracked = self._issue_tracker.get(entity_id)
-                if (
-                    tracked is not None
-                    and tracked[1] == first_detected
-                    and await self.state_tracker.is_entity_monitored(entity_id)
-                ):
+                if not await self.state_tracker.is_entity_monitored(entity_id):
+                    return
+                if tracked is not None and tracked[1] == first_detected:
                     self._reported_issues.add(entity_id)
+                else:
+                    # The reported episode ended while its alert was sent (recovered,
+                    # possibly unhealthy again as a new episode with its own grace
+                    # period, or evicted and re-added): report the recovery now so the
+                    # alert is cleared.
+                    current = await self.state_tracker.get_state(entity_id)
+                    await self._report_recovery(current or entity_state, issue_type)
 
         else:
             # New issue detected - start tracking
@@ -330,6 +348,9 @@ class HealthMonitor:
             if entity_id in self._reported_issues:
                 await self._report_recovery(entity_state, tracked_type)
                 self._reported_issues.remove(entity_id)
+            elif entity_id in self._reporting:
+                # Its alert is still being sent; the reporter clears it once sent
+                logger.debug(f"Entity {entity_id} recovered while its alert was being sent")
             else:
                 # Issue resolved during grace period - no action needed
                 logger.debug(
