@@ -109,12 +109,12 @@ def test_unknown_key_check_catches_stale_keys() -> None:
     stale = {
         "healing": {"enabled": True},
         "notifications": {"on_healing_failure": True, "on_issue_detected": True},
-        "home_assistant": {"instances": [{"instance_id": "a", "url": "u", "token": "t", "x": 1}]},
+        "home_assistant": {"url": "u", "token": "t", "instances": [{"url": "u", "token": "t"}]},
         "monitoring": {"entity_overrides": {"sensor.a": {"grace_period_seconds": 5, "bogus": 1}}},
     }
     assert _unknown_keys(stale, Config) == [
         "healing",
         "notifications.on_healing_failure",
-        "home_assistant.instances.x",
+        "home_assistant.instances",
         "monitoring.entity_overrides.bogus",
     ]

@@ -651,3 +651,52 @@ class TestMobilePush:
         manager = NotificationManager(_mobile_config(["notify.mobile_app_jason"]), mock_ha_client)
         await manager.handle_notification_action("SOME_OTHER_APP_ACTION")
         mock_ha_client.call_service.assert_not_called()
+
+
+def test_persisted_notification_ids_are_unchanged(
+    notification_manager: NotificationManager,
+) -> None:
+    """IDs of notifications left in Home Assistant must not change between releases.
+
+    An alert raised before an upgrade is dismissed after it by the same id; these are
+    the ids the single (formerly "default") instance has always produced.
+    """
+    from ha_boss.monitoring import deep_selftest, self_check
+    from ha_boss.service.main import HABossService
+
+    def notification_id(notification_type: NotificationType, **kwargs: str) -> str:
+        return notification_manager.notification_id_for(
+            NotificationContext(notification_type, NotificationSeverity.WARNING, **kwargs)
+        )
+
+    assert (
+        notification_id(
+            notification_type=NotificationType.ISSUE_DETECTED, entity_id="sensor.kitchen_temp"
+        )
+        == "haboss_issue_detected_sensor_kitchen_temp"
+    )
+    assert (
+        notification_id(
+            notification_type=NotificationType.ACTION_VERIFICATION_FAILED,
+            entity_id="light.porch",
+        )
+        == "haboss_action_verification_failed_light_porch"
+    )
+    assert (
+        notification_id(
+            notification_type=NotificationType.SELF_CHECK,
+            integration_name=self_check._SELF_CHECK_CONTEXT_NAME,
+        )
+        == "haboss_self_check_config"
+    )
+    assert (
+        notification_id(
+            notification_type=NotificationType.SELF_CHECK,
+            integration_name=deep_selftest._SELFTEST_CONTEXT_NAME,
+        )
+        == "haboss_self_check_selftest"
+    )
+    assert (
+        notification_manager.notification_id_for(HABossService._discovery_failure_context())
+        == "haboss_self_check_entity_discovery"
+    )

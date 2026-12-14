@@ -6,9 +6,20 @@ import pytest
 from sqlalchemy import text
 
 from ha_boss.core.database import (
+    INSTANCE_ID,
     HealthEvent,
     init_database,
 )
+
+
+def test_instance_id_matches_legacy_url_token_rows():
+    """INSTANCE_ID is the id url/token configs were always stored under.
+
+    The removed multi-instance config converted home_assistant.url/token into an
+    instance named "default"; rows in deployed databases carry it, so the constant
+    must stay "default" for them to keep matching.
+    """
+    assert INSTANCE_ID == "default"
 
 
 @pytest.mark.asyncio

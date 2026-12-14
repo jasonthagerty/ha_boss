@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 import websockets
 from websockets.exceptions import WebSocketException
 
-from ha_boss.core.config import Config, HomeAssistantInstance
+from ha_boss.core.config import Config
 from ha_boss.core.exceptions import (
     HomeAssistantAuthError,
     HomeAssistantConnectionError,
@@ -32,7 +32,6 @@ class WebSocketClient:
 
     def __init__(
         self,
-        instance: HomeAssistantInstance,
         config: Config,
         entity_discovery: "EntityDiscoveryService | None" = None,
         on_state_changed: Callable[[dict[str, Any]], Coroutine[Any, Any, None]] | None = None,
@@ -44,8 +43,7 @@ class WebSocketClient:
         """Initialize WebSocket client.
 
         Args:
-            instance: Home Assistant instance configuration (URL, token, instance_id)
-            config: HA Boss configuration for connection settings
+            config: HA Boss configuration (Home Assistant connection and settings)
             entity_discovery: Optional entity discovery service for reload event handling
             on_state_changed: Async callback for state_changed events
             on_service_call: Optional async callback invoked for every call_service event
@@ -62,13 +60,14 @@ class WebSocketClient:
                 authentication (initial connect and each reconnect) with the HA
                 version reported in the auth handshake. Reconnects follow HA
                 restarts, so this is the natural hook for HA-update detection.
+
+        Raises:
+            ConfigurationError: home_assistant.url or home_assistant.token is not set
         """
         # Build WebSocket URL from HTTP URL
-        ws_url = instance.url.replace("http://", "ws://").replace("https://", "wss://")
+        url, self.token = config.home_assistant.require_connection()
+        ws_url = url.replace("http://", "ws://").replace("https://", "wss://")
         self.ws_url = f"{ws_url}/api/websocket"
-        self.token = instance.token
-        self.instance = instance
-        self.instance_id = instance.instance_id
         self.config = config
         self.entity_discovery = entity_discovery
 
@@ -543,8 +542,7 @@ async def create_websocket_client(
         HomeAssistantConnectionError: Connection failed
         HomeAssistantAuthError: Authentication failed
     """
-    instance = config.home_assistant.get_default_instance()
-    client = WebSocketClient(instance, config, on_state_changed=on_state_changed)
+    client = WebSocketClient(config, on_state_changed=on_state_changed)
 
     try:
         await client.start()

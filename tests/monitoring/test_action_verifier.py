@@ -66,7 +66,6 @@ def _make_verifier(
         ha_client=ha_client,
         notification_manager=notification_manager,
         config=cfg,
-        instance_id="default",
     )
 
 
@@ -328,7 +327,6 @@ class TestVerification:
             ha_client=ha_client,
             notification_manager=notification_manager,
             config=cfg,
-            instance_id="default",
         )
         # Override sleep so test doesn't wait 42 seconds
         with patch("asyncio.sleep", new=AsyncMock()):
@@ -400,7 +398,6 @@ class TestUnavailableOkOnTurnOff:
             ha_client=ha_client,
             notification_manager=notification_manager,
             config=cfg,
-            instance_id="default",
         )
 
     @pytest.mark.asyncio
@@ -466,7 +463,6 @@ class TestSupersede:
             ha_client=ha_client,
             notification_manager=notification_manager,
             config=cfg,
-            instance_id="default",
         )
 
         # Schedule first check (long delay → will be cancelled)
@@ -509,7 +505,6 @@ class TestSupersede:
             ha_client=ha_client,
             notification_manager=notification_manager,
             config=cfg,
-            instance_id="default",
         )
 
         verifier._schedule_check("light.bedroom", "off", "light", "turn_off")
@@ -548,7 +543,6 @@ class TestSupersede:
             ha_client=ha_client,
             notification_manager=notification_manager,
             config=cfg,
-            instance_id="default",
         )
 
         # First command: turn_off (expect "off")
@@ -583,7 +577,6 @@ class TestShutdown:
             ha_client=ha_client,
             notification_manager=notification_manager,
             config=cfg,
-            instance_id="default",
         )
 
         verifier._schedule_check("light.bedroom", "off", "light", "turn_off")

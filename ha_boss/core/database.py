@@ -31,6 +31,11 @@ logger = logging.getLogger(__name__)
 # Current database schema version
 CURRENT_DB_VERSION = 12
 
+# HA Boss monitors a single Home Assistant. The instance_id columns left over from
+# multi-instance support are written and queried with this value: the id the
+# url/token config was always stored under, so rows in existing databases match.
+INSTANCE_ID = "default"
+
 
 class Base(DeclarativeBase):
     """Base class for all database models."""
@@ -61,7 +66,7 @@ class HealthEvent(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     instance_id: Mapped[str] = mapped_column(
-        String(255), nullable=False, index=True, default="default"
+        String(255), nullable=False, index=True, default=INSTANCE_ID
     )
     entity_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     event_type: Mapped[str] = mapped_column(
@@ -89,7 +94,7 @@ class Automation(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     instance_id: Mapped[str] = mapped_column(
-        String(255), nullable=False, index=True, default="default"
+        String(255), nullable=False, index=True, default=INSTANCE_ID
     )
     entity_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     friendly_name: Mapped[str | None] = mapped_column(String(255))
@@ -135,7 +140,7 @@ class Scene(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     instance_id: Mapped[str] = mapped_column(
-        String(255), nullable=False, index=True, default="default"
+        String(255), nullable=False, index=True, default=INSTANCE_ID
     )
     entity_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     friendly_name: Mapped[str | None] = mapped_column(String(255))
@@ -172,7 +177,7 @@ class Script(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     instance_id: Mapped[str] = mapped_column(
-        String(255), nullable=False, index=True, default="default"
+        String(255), nullable=False, index=True, default=INSTANCE_ID
     )
     entity_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     friendly_name: Mapped[str | None] = mapped_column(String(255))
@@ -210,7 +215,7 @@ class AutomationEntity(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     instance_id: Mapped[str] = mapped_column(
-        String(255), nullable=False, index=True, default="default"
+        String(255), nullable=False, index=True, default=INSTANCE_ID
     )
     automation_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     entity_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
@@ -253,7 +258,7 @@ class SceneEntity(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     instance_id: Mapped[str] = mapped_column(
-        String(255), nullable=False, index=True, default="default"
+        String(255), nullable=False, index=True, default=INSTANCE_ID
     )
     scene_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     entity_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
@@ -281,7 +286,7 @@ class ScriptEntity(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     instance_id: Mapped[str] = mapped_column(
-        String(255), nullable=False, index=True, default="default"
+        String(255), nullable=False, index=True, default=INSTANCE_ID
     )
     script_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     entity_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
@@ -310,7 +315,7 @@ class DiscoveryRefresh(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     instance_id: Mapped[str] = mapped_column(
-        String(255), nullable=False, index=True, default="default"
+        String(255), nullable=False, index=True, default=INSTANCE_ID
     )
     trigger_type: Mapped[str] = mapped_column(
         String(50), nullable=False, index=True

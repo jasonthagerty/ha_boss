@@ -6,7 +6,7 @@ from typing import Any, cast
 
 import aiohttp
 
-from ha_boss.core.config import Config, HomeAssistantInstance
+from ha_boss.core.config import Config
 from ha_boss.core.exceptions import (
     HomeAssistantAPIError,
     HomeAssistantAuthError,
@@ -23,17 +23,16 @@ class HomeAssistantClient:
     error handling, and authentication.
     """
 
-    def __init__(self, instance: HomeAssistantInstance, config: Config) -> None:
+    def __init__(self, config: Config) -> None:
         """Initialize Home Assistant client.
 
         Args:
-            instance: Home Assistant instance configuration (URL, token, instance_id)
-            config: HA Boss configuration for REST settings
+            config: HA Boss configuration (Home Assistant connection and REST settings)
+
+        Raises:
+            ConfigurationError: home_assistant.url or home_assistant.token is not set
         """
-        self.instance = instance
-        self.instance_id = instance.instance_id
-        self.base_url = instance.url
-        self.token = instance.token
+        self.base_url, self.token = config.home_assistant.require_connection()
         self.timeout = config.rest.timeout_seconds
         self.max_retries = config.rest.retry_attempts
         self.retry_base_delay = config.rest.retry_base_delay_seconds
@@ -367,12 +366,11 @@ class HomeAssistantClient:
         await self.call_service("persistent_notification", "create", data)
 
 
-async def create_ha_client(config: Config, instance_id: str | None = None) -> HomeAssistantClient:
+async def create_ha_client(config: Config) -> HomeAssistantClient:
     """Create and initialize Home Assistant client.
 
     Args:
         config: HA Boss configuration
-        instance_id: Optional instance ID (defaults to first instance)
 
     Returns:
         Initialized HA client
@@ -380,24 +378,14 @@ async def create_ha_client(config: Config, instance_id: str | None = None) -> Ho
     Raises:
         HomeAssistantConnectionError: Cannot connect to HA
         HomeAssistantAuthError: Invalid token
-        ValueError: Instance ID not found
+        ConfigurationError: Home Assistant url or token is not set
     """
-    # Get instance configuration
-    if instance_id:
-        instance = config.home_assistant.get_instance(instance_id)
-        if not instance:
-            raise ValueError(f"Instance '{instance_id}' not found in configuration")
-    else:
-        instance = config.home_assistant.get_default_instance()
-
-    client = HomeAssistantClient(instance, config)
+    client = HomeAssistantClient(config)
 
     # Verify connection
     try:
         await client.check_connection()
-        logger.info(
-            f"Successfully connected to Home Assistant instance '{instance.instance_id}' at {instance.url}"
-        )
+        logger.info(f"Successfully connected to Home Assistant at {client.base_url}")
     except Exception:
         await client.close()
         raise

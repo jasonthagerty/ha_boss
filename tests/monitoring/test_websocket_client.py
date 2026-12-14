@@ -43,15 +43,13 @@ def mock_config():
 @pytest.fixture
 def ws_client(mock_config):
     """Create WebSocket client instance."""
-    instance = mock_config.home_assistant.get_default_instance()
-    return WebSocketClient(instance, mock_config)
+    return WebSocketClient(mock_config)
 
 
 @pytest.mark.asyncio
 async def test_ws_client_init(mock_config):
     """Test WebSocket client initialization."""
-    instance = mock_config.home_assistant.get_default_instance()
-    client = WebSocketClient(instance, mock_config)
+    client = WebSocketClient(mock_config)
     assert client.ws_url == "ws://homeassistant.local:8123/api/websocket"
     assert client.token == "test_token"
     assert client._ws is None
@@ -61,9 +59,8 @@ async def test_ws_client_init(mock_config):
 @pytest.mark.asyncio
 async def test_https_to_wss_conversion(mock_config):
     """Test HTTPS URL converts to WSS."""
-    mock_config.home_assistant.instances[0].url = "https://homeassistant.local:8123"
-    instance = mock_config.home_assistant.get_default_instance()
-    client = WebSocketClient(instance, mock_config)
+    mock_config.home_assistant.url = "https://homeassistant.local:8123"
+    client = WebSocketClient(mock_config)
     assert client.ws_url == "wss://homeassistant.local:8123/api/websocket"
 
 
@@ -677,8 +674,7 @@ async def test_reload_refresh_deferred_logs_no_error(mock_config, caplog):
     discovery.discover_and_refresh = AsyncMock(
         side_effect=HomeAssistantNotReadyError("Home Assistant is not running yet")
     )
-    instance = mock_config.home_assistant.get_default_instance()
-    client = WebSocketClient(instance, mock_config, entity_discovery=discovery)
+    client = WebSocketClient(mock_config, entity_discovery=discovery)
 
     with caplog.at_level("DEBUG"):
         await client._handle_service_call({"domain": "automation", "service": "reload"})
@@ -693,8 +689,7 @@ async def test_reload_refresh_deferred_logs_no_error(mock_config, caplog):
 async def test_reload_refresh_failure_logged_as_error(mock_config, caplog):
     discovery = MagicMock()
     discovery.discover_and_refresh = AsyncMock(side_effect=RuntimeError("boom"))
-    instance = mock_config.home_assistant.get_default_instance()
-    client = WebSocketClient(instance, mock_config, entity_discovery=discovery)
+    client = WebSocketClient(mock_config, entity_discovery=discovery)
 
     await client._handle_service_call({"domain": "script", "service": "reload"})
 

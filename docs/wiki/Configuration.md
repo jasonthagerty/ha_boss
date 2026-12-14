@@ -102,9 +102,8 @@ Connection settings for your Home Assistant instance.
 
 | Setting | Type | Required | Default | Description |
 |---------|------|----------|---------|-------------|
-| `url` | string | Yes (legacy) | - | Home Assistant instance URL (deprecated; converted to a single instance named `default`) |
-| `token` | string | Yes (legacy) | - | Long-lived access token (deprecated; see `instances`) |
-| `instances` | list | No | `[]` | Home Assistant instances to monitor (each has `instance_id`, `url`, `token`) |
+| `url` | string | Yes | - | Home Assistant URL |
+| `token` | string | Yes | - | Long-lived access token |
 
 **Example**:
 ```yaml
@@ -113,17 +112,9 @@ home_assistant:
   token: "${HA_TOKEN}"  # Load from environment variable
 ```
 
-**Multiple instances**:
-```yaml
-home_assistant:
-  instances:
-    - instance_id: "home"
-      url: "http://homeassistant.local:8123"
-      token: "${HA_TOKEN}"
-    - instance_id: "cabin"
-      url: "http://cabin.local:8123"
-      token: "${CABIN_HA_TOKEN}"
-```
+HA Boss monitors one Home Assistant. To monitor several, run one HA Boss container per
+Home Assistant. The old `instances` list is deprecated: a single entry still loads (with a
+warning; move its `url`/`token` up to `home_assistant`), two or more fail validation.
 
 **Environment Variables**:
 - `HA_URL` / `HA_TOKEN` through the `"${HA_URL}"` / `"${HA_TOKEN}"` placeholders above

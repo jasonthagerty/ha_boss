@@ -2,9 +2,6 @@
 
 These tests verify the complete service flow with minimal mocking,
 ensuring all components work together correctly.
-
-Tests verify multi-instance service architecture with per-instance
-component dicts and backward-compatible properties.
 """
 
 import asyncio
@@ -131,8 +128,7 @@ async def test_service_full_startup_and_shutdown(integration_config: Config) -> 
         # Get status
         status = service.get_status()
         assert status["state"] == ServiceState.RUNNING
-        # Multi-instance: websocket_connected is per-instance
-        assert status["instances"]["default"]["websocket_connected"] is True
+        assert status["websocket_connected"] is True
 
         # Stop service
         await service.stop()
@@ -238,7 +234,7 @@ async def test_service_state_update_flow(integration_config: Config) -> None:
             },
         }
 
-        await service._on_websocket_state_changed("default", state_change_event)
+        await service._on_websocket_state_changed(state_change_event)
 
         # The tracker took the update and the health monitor started its grace period
         cached = await service.state_tracker.get_state("sensor.test")

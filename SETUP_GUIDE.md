@@ -370,14 +370,12 @@ The `config/config.yaml` file has the following structure:
 
 ```yaml
 home_assistant:
-  instances:
-    - instance_id: "default"
-      # Home Assistant URL (required)
-      url: "http://homeassistant.local:8123"
+  # Home Assistant URL (required)
+  url: "http://homeassistant.local:8123"
 
-      # Long-lived access token (required)
-      # Can reference environment variable
-      token: "${HA_TOKEN}"
+  # Long-lived access token (required)
+  # Can reference environment variable
+  token: "${HA_TOKEN}"
 ```
 
 #### Monitoring Settings
@@ -502,10 +500,8 @@ rest:
 ```yaml
 # config/config-minimal.yaml
 home_assistant:
-  instances:
-    - instance_id: "default"
-      url: "${HA_URL}"
-      token: "${HA_TOKEN}"
+  url: "${HA_URL}"
+  token: "${HA_TOKEN}"
 
 monitoring:
   grace_period_seconds: 300
@@ -527,10 +523,8 @@ mode: "production"
 ```yaml
 # config/config-production.yaml
 home_assistant:
-  instances:
-    - instance_id: "default"
-      url: "${HA_URL}"
-      token: "${HA_TOKEN}"
+  url: "${HA_URL}"
+  token: "${HA_TOKEN}"
 
 monitoring:
   # Longer grace period for production stability
@@ -568,10 +562,8 @@ mode: "production"
 ```yaml
 # config/config-dev.yaml
 home_assistant:
-  instances:
-    - instance_id: "default"
-      url: "${TEST_HA_URL}"
-      token: "${TEST_HA_TOKEN}"
+  url: "${TEST_HA_URL}"
+  token: "${TEST_HA_TOKEN}"
 
 monitoring:
   # Shorter grace period for faster testing
