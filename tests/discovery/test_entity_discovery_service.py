@@ -13,7 +13,6 @@ from sqlalchemy import select
 
 from ha_boss.core.config import Config
 from ha_boss.core.database import (
-    INSTANCE_ID,
     AutomationEntity,
     DiscoveryRefresh,
     ScriptEntity,
@@ -297,11 +296,9 @@ async def test_include_picks_up_new_matching_entities_on_refresh(tmp_path, ha_cl
         await db.close()
 
 
-async def _related(db, table, instance_id: str = INSTANCE_ID) -> set[str]:
+async def _related(db, table) -> set[str]:
     async with db.async_session() as session:
-        result = await session.execute(
-            select(table.entity_id).where(table.instance_id == instance_id).distinct()
-        )
+        result = await session.execute(select(table.entity_id).distinct())
         return {row[0] for row in result.all()}
 
 
@@ -425,42 +422,6 @@ async def test_refresh_deferred_while_ha_is_starting(tmp_path, ha_client) -> Non
         async with db.async_session() as session:
             result = await session.execute(select(DiscoveryRefresh.success))
             assert [row[0] for row in result.all()] == [True]
-    finally:
-        await db.close()
-
-
-@pytest.mark.asyncio
-async def test_rows_are_scoped_to_the_instance_id_constant(tmp_path, config, ha_client) -> None:
-    """Discovery reads and writes rows under INSTANCE_ID only.
-
-    Rows under another instance_id (left by a removed multi-instance config) are
-    neither monitored nor pruned.
-    """
-    db = await init_database(tmp_path / "test.db")
-    try:
-        async with db.async_session() as session:
-            session.add(
-                AutomationEntity(
-                    instance_id="upstairs",
-                    automation_id="automation.upstairs",
-                    entity_id="light.upstairs",
-                    relationship_type="trigger",
-                )
-            )
-            await session.commit()
-        ha_client.get_states = AsyncMock(return_value=[AUTOMATION_STATE])
-        ha_client.get_automation_config = AsyncMock(return_value=MODERN_AUTOMATION_CONFIG)
-        service = EntityDiscoveryService(ha_client, db, config)
-
-        await service.discover_and_refresh(trigger_type="startup")
-        await service.discover_and_refresh(trigger_type="periodic")
-
-        assert service.get_monitored_entities() == MODERN_AUTOMATION_ENTITIES
-        assert await _related(db, AutomationEntity, INSTANCE_ID) == MODERN_AUTOMATION_ENTITIES
-        assert await _related(db, AutomationEntity, "upstairs") == {"light.upstairs"}
-        async with db.async_session() as session:
-            result = await session.execute(select(DiscoveryRefresh.instance_id))
-            assert {row[0] for row in result.all()} == {INSTANCE_ID}
     finally:
         await db.close()
 

@@ -3,24 +3,9 @@
 import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
-from sqlalchemy import (
-    JSON,
-    Boolean,
-    DateTime,
-    Float,
-    Index,
-    Integer,
-    String,
-    Text,
-    column,
-    delete,
-    select,
-    table,
-    text,
-)
-from sqlalchemy.engine import CursorResult
+from sqlalchemy import JSON, Boolean, DateTime, Float, Index, Integer, String, Text, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -29,12 +14,12 @@ from ha_boss.core.exceptions import DatabaseError
 logger = logging.getLogger(__name__)
 
 # Current database schema version
-CURRENT_DB_VERSION = 12
+CURRENT_DB_VERSION = 13
 
-# HA Boss monitors a single Home Assistant. The instance_id columns left over from
-# multi-instance support are written and queried with this value: the id the
-# url/token config was always stored under, so rows in existing databases match.
-INSTANCE_ID = "default"
+# The oldest schema version this release can upgrade. v13 squashed the v3-v12
+# migration chain into a single v12 -> v13 rebuild, so older databases must first be
+# upgraded to v12 by the last release that has that chain (f63bc3c).
+OLDEST_UPGRADABLE_DB_VERSION = 12
 
 
 class Base(DeclarativeBase):
@@ -65,9 +50,6 @@ class HealthEvent(Base):
     __tablename__ = "health_events"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    instance_id: Mapped[str] = mapped_column(
-        String(255), nullable=False, index=True, default=INSTANCE_ID
-    )
     entity_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     event_type: Mapped[str] = mapped_column(
         String(50), nullable=False, index=True
@@ -78,13 +60,10 @@ class HealthEvent(Base):
     details: Mapped[dict[str, Any] | None] = mapped_column(JSON)
 
     def __repr__(self) -> str:
-        return f"<HealthEvent({self.instance_id}:{self.entity_id}, {self.event_type}, {self.timestamp})>"
+        return f"<HealthEvent({self.entity_id}, {self.event_type}, {self.timestamp})>"
 
 
-# Phase 2: Pattern Collection Models
-
-
-# Auto-Discovery Models (Schema v2)
+# Auto-Discovery Models
 
 
 class Automation(Base):
@@ -93,10 +72,7 @@ class Automation(Base):
     __tablename__ = "automations"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    instance_id: Mapped[str] = mapped_column(
-        String(255), nullable=False, index=True, default=INSTANCE_ID
-    )
-    entity_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    entity_id: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
     friendly_name: Mapped[str | None] = mapped_column(String(255))
     state: Mapped[str] = mapped_column(String(50), nullable=False)  # on/off
     mode: Mapped[str | None] = mapped_column(String(50))  # single/restart/queued/parallel
@@ -125,12 +101,8 @@ class Automation(Base):
         nullable=False,
     )
 
-    __table_args__ = (
-        Index("ix_automations_instance_entity", "instance_id", "entity_id", unique=True),
-    )
-
     def __repr__(self) -> str:
-        return f"<Automation({self.instance_id}:{self.entity_id}, state={self.state})>"
+        return f"<Automation({self.entity_id}, state={self.state})>"
 
 
 class Scene(Base):
@@ -139,10 +111,7 @@ class Scene(Base):
     __tablename__ = "scenes"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    instance_id: Mapped[str] = mapped_column(
-        String(255), nullable=False, index=True, default=INSTANCE_ID
-    )
-    entity_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    entity_id: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
     friendly_name: Mapped[str | None] = mapped_column(String(255))
     entities_config: Mapped[dict[str, Any] | None] = mapped_column(JSON)
 
@@ -164,10 +133,8 @@ class Scene(Base):
         nullable=False,
     )
 
-    __table_args__ = (Index("ix_scenes_instance_entity", "instance_id", "entity_id", unique=True),)
-
     def __repr__(self) -> str:
-        return f"<Scene({self.instance_id}:{self.entity_id})>"
+        return f"<Scene({self.entity_id})>"
 
 
 class Script(Base):
@@ -176,10 +143,7 @@ class Script(Base):
     __tablename__ = "scripts"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    instance_id: Mapped[str] = mapped_column(
-        String(255), nullable=False, index=True, default=INSTANCE_ID
-    )
-    entity_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    entity_id: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
     friendly_name: Mapped[str | None] = mapped_column(String(255))
     sequence_config: Mapped[dict[str, Any] | None] = mapped_column(JSON)
     mode: Mapped[str | None] = mapped_column(String(50))
@@ -202,10 +166,8 @@ class Script(Base):
         nullable=False,
     )
 
-    __table_args__ = (Index("ix_scripts_instance_entity", "instance_id", "entity_id", unique=True),)
-
     def __repr__(self) -> str:
-        return f"<Script({self.instance_id}:{self.entity_id})>"
+        return f"<Script({self.entity_id})>"
 
 
 class AutomationEntity(Base):
@@ -214,9 +176,6 @@ class AutomationEntity(Base):
     __tablename__ = "automation_entities"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    instance_id: Mapped[str] = mapped_column(
-        String(255), nullable=False, index=True, default=INSTANCE_ID
-    )
     automation_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     entity_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
 
@@ -230,16 +189,10 @@ class AutomationEntity(Base):
 
     # Composite indexes for common queries
     __table_args__ = (
-        Index(
-            "ix_automation_entities_automation",
-            "instance_id",
-            "automation_id",
-            "relationship_type",
-        ),
-        Index("ix_automation_entities_entity", "instance_id", "entity_id", "relationship_type"),
+        Index("ix_automation_entities_automation", "automation_id", "relationship_type"),
+        Index("ix_automation_entities_entity", "entity_id", "relationship_type"),
         Index(
             "ix_automation_entities_unique",
-            "instance_id",
             "automation_id",
             "entity_id",
             "relationship_type",
@@ -248,7 +201,9 @@ class AutomationEntity(Base):
     )
 
     def __repr__(self) -> str:
-        return f"<AutomationEntity({self.instance_id}:{self.automation_id} → {self.entity_id}, {self.relationship_type})>"
+        return (
+            f"<AutomationEntity({self.automation_id} → {self.entity_id}, {self.relationship_type})>"
+        )
 
 
 class SceneEntity(Base):
@@ -257,9 +212,6 @@ class SceneEntity(Base):
     __tablename__ = "scene_entities"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    instance_id: Mapped[str] = mapped_column(
-        String(255), nullable=False, index=True, default=INSTANCE_ID
-    )
     scene_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     entity_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     target_state: Mapped[str | None] = mapped_column(String(255))
@@ -269,14 +221,10 @@ class SceneEntity(Base):
         DateTime, default=lambda: datetime.now(UTC), nullable=False
     )
 
-    __table_args__ = (
-        Index("ix_scene_entities_scene", "instance_id", "scene_id"),
-        Index("ix_scene_entities_entity", "instance_id", "entity_id"),
-        Index("ix_scene_entities_unique", "instance_id", "scene_id", "entity_id", unique=True),
-    )
+    __table_args__ = (Index("ix_scene_entities_unique", "scene_id", "entity_id", unique=True),)
 
     def __repr__(self) -> str:
-        return f"<SceneEntity({self.instance_id}:{self.scene_id} → {self.entity_id})>"
+        return f"<SceneEntity({self.scene_id} → {self.entity_id})>"
 
 
 class ScriptEntity(Base):
@@ -285,9 +233,6 @@ class ScriptEntity(Base):
     __tablename__ = "script_entities"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    instance_id: Mapped[str] = mapped_column(
-        String(255), nullable=False, index=True, default=INSTANCE_ID
-    )
     script_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     entity_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     sequence_step: Mapped[int | None] = mapped_column(Integer)
@@ -298,14 +243,10 @@ class ScriptEntity(Base):
         DateTime, default=lambda: datetime.now(UTC), nullable=False
     )
 
-    __table_args__ = (
-        Index("ix_script_entities_script", "instance_id", "script_id"),
-        Index("ix_script_entities_entity", "instance_id", "entity_id"),
-        Index("ix_script_entities_unique", "instance_id", "script_id", "entity_id", unique=True),
-    )
+    __table_args__ = (Index("ix_script_entities_unique", "script_id", "entity_id", unique=True),)
 
     def __repr__(self) -> str:
-        return f"<ScriptEntity({self.instance_id}:{self.script_id} → {self.entity_id})>"
+        return f"<ScriptEntity({self.script_id} → {self.entity_id})>"
 
 
 class DiscoveryRefresh(Base):
@@ -314,9 +255,6 @@ class DiscoveryRefresh(Base):
     __tablename__ = "discovery_refreshes"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    instance_id: Mapped[str] = mapped_column(
-        String(255), nullable=False, index=True, default=INSTANCE_ID
-    )
     trigger_type: Mapped[str] = mapped_column(
         String(50), nullable=False, index=True
     )  # startup/manual/periodic/event
@@ -339,16 +277,7 @@ class DiscoveryRefresh(Base):
         return f"<DiscoveryRefresh({self.trigger_type}, {status}, {self.timestamp})>"
 
 
-# Outcome Validation Models (Schema v7)
-
-
-# Multi-Level Healing Models (Schema v8)
-
-
-# Healing Plan Models (Schema v9)
-
-
-# Configuration Management Models (Schema v5)
+# Configuration Management Models
 
 
 class RuntimeConfig(Base):
@@ -400,20 +329,34 @@ class Database:
         )
 
     async def init_db(self) -> None:
-        """Initialize database (create tables if they don't exist)."""
+        """Initialize the database: create a fresh one, or upgrade an existing one.
+
+        A new database (no schema_version row) gets the current schema and is stamped
+        CURRENT_DB_VERSION. An older one is backed up and migrated first; one older
+        than OLDEST_UPGRADABLE_DB_VERSION is refused. A database newer than this
+        release is left alone (validate_version() reports it).
+
+        Raises:
+            DatabaseError: If the database can't be upgraded or initialization fails
+        """
         try:
             # Create parent directory if it doesn't exist
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
-            # Create all tables
+            # Migrate before create_all: the v13 rebuild must see the old tables as
+            # they are, not alongside empty ones create_all would add.
+            current_version = await self.get_version()
+            if current_version is not None and current_version < CURRENT_DB_VERSION:
+                await self._run_migrations(current_version)
+
+            # Create any missing tables (all of them for a new database)
             async with self.engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
 
             # Set initial version if this is a new database
             await self._ensure_version()
-
-            # Run any pending migrations for existing databases
-            await self._run_migrations()
+        except DatabaseError:
+            raise
         except Exception as e:
             raise DatabaseError(f"Failed to initialize database: {e}") from e
 
@@ -433,39 +376,33 @@ class Database:
                 session.add(new_version)
                 await session.commit()
 
-    async def _run_migrations(self) -> None:
-        """Run pending database migrations.
+    async def _run_migrations(self, current_version: int) -> None:
+        """Upgrade the database from current_version to CURRENT_DB_VERSION.
 
-        Uses the migration registry to find and run all migrations needed
-        to upgrade from the current version to CURRENT_DB_VERSION.
-        Creates a backup before any migrations are run.
+        Uses the migration registry to find the migrations to run, and creates a
+        backup before running them.
+
+        Args:
+            current_version: The database's schema version (below CURRENT_DB_VERSION)
 
         Raises:
-            DatabaseError: If migration fails
+            DatabaseError: If the database is too old to upgrade, or a migration fails
         """
         from ha_boss.core.migrations import MIGRATION_REGISTRY
 
-        current_version = await self.get_version()
+        if current_version < OLDEST_UPGRADABLE_DB_VERSION:
+            raise DatabaseError(
+                f"Database {self.db_path} has schema v{current_version}; this version of "
+                f"HA Boss can only upgrade databases from v{OLDEST_UPGRADABLE_DB_VERSION}. "
+                "Either run the previous HA Boss release (commit f63bc3c) once to upgrade "
+                f"it to v{OLDEST_UPGRADABLE_DB_VERSION}, then start this version again; or delete "
+                f"{self.db_path} and let HA Boss create a new one (it only holds alert "
+                "history, discovery data that is rebuilt at startup, and runtime state)."
+            )
 
-        if current_version is None:
-            # Database not initialized yet, nothing to migrate
-            return
-
-        if current_version >= CURRENT_DB_VERSION:
-            # Already at current version
-            return
-
-        # Get all migrations needed
         migrations = MIGRATION_REGISTRY.get_migrations_for_upgrade(
             current_version, CURRENT_DB_VERSION
         )
-
-        if not migrations:
-            logger.warning(
-                f"No migrations found for v{current_version} → v{CURRENT_DB_VERSION}. "
-                "This may indicate missing migration files."
-            )
-            return
 
         logger.info(
             f"Running {len(migrations)} migration(s) from v{current_version} to v{CURRENT_DB_VERSION}"
@@ -625,28 +562,6 @@ class Database:
             for event in old_events:
                 await session.delete(event)
             deleted_counts["health_events"] = len(old_events)
-
-            # state_history is no longer written or modelled (fresh installs don't
-            # create it), but databases from older versions still have the table:
-            # keep pruning it so its rows age out.
-            exists = await session.scalar(
-                text("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'state_history'")
-            )
-            if exists:
-                # The column is typed DateTime (not a bare text() comparison), so
-                # SQLAlchemy's SQLite DateTime type binds the cutoff in the same naive
-                # "YYYY-MM-DD HH:MM:SS.ffffff" text form the old ORM model stored (tzinfo
-                # dropped, the value is already UTC). SQLite compares DATETIME values as
-                # text, so the < comparison orders correctly.
-                legacy_history = table("state_history", column("timestamp", DateTime))
-                pruned = cast(
-                    CursorResult[Any],
-                    await session.execute(
-                        delete(legacy_history).where(legacy_history.c.timestamp < cutoff_date)
-                    ),
-                )
-                # rowcount can be -1 when the driver can't report it
-                deleted_counts["state_history"] = max(pruned.rowcount, 0)
 
             await session.commit()
 

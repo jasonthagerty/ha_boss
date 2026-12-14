@@ -146,36 +146,6 @@ async def test_detects_broken_automation_extraction(
 
 
 @pytest.mark.asyncio
-async def test_rows_under_old_instance_id_do_not_mask_broken_extraction(
-    tmp_path, config, ha_client, notification_manager, ws_client
-):
-    """Junction rows left under a pre-upgrade instance id don't count as extracted refs."""
-    db = await init_database(tmp_path / "test.db")
-    try:
-        await _seed_discovery(db, automations_found=5, automation_refs=0, scene_refs=0)
-        async with db.async_session() as session:
-            session.add(
-                AutomationEntity(
-                    instance_id="home",
-                    automation_id="automation.old",
-                    entity_id="light.old",
-                    relationship_type="action",
-                    discovered_at=datetime.now(UTC),
-                )
-            )
-            await session.commit()
-        selftest = _make_selftest(config, ha_client, db, notification_manager, ws_client)
-
-        with patch("ha_boss.monitoring.deep_selftest.run_self_check", AsyncMock(return_value=[])):
-            problems = await selftest.run(trigger="startup")
-
-        assert any("automations" in p and "extraction is broken" in p for p in problems)
-        assert any("Monitored set is empty" in p for p in problems)
-    finally:
-        await db.close()
-
-
-@pytest.mark.asyncio
 async def test_ws_disconnected_is_a_problem(
     tmp_path, config, ha_client, notification_manager, ws_client
 ):
