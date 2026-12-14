@@ -490,8 +490,13 @@ class Database:
         import shutil
 
         timestamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
-        backup_name = f"{self.db_path.stem}_v{version}_backup_{timestamp}{self.db_path.suffix}"
-        backup_path = self.db_path.parent / backup_name
+        stem = f"{self.db_path.stem}_v{version}_backup_{timestamp}"
+        backup_path = self.db_path.parent / f"{stem}{self.db_path.suffix}"
+        # Never overwrite an earlier backup (e.g. two starts in the same second).
+        n = 1
+        while backup_path.exists():
+            backup_path = self.db_path.parent / f"{stem}_{n}{self.db_path.suffix}"
+            n += 1
 
         try:
             # Close connections before backup to ensure data is flushed
@@ -550,7 +555,7 @@ class Database:
         if current_version < CURRENT_DB_VERSION:
             return (
                 False,
-                f"Database outdated (v{current_version}, need v{CURRENT_DB_VERSION}). Run migrations.",
+                f"Database outdated (v{current_version}, need v{CURRENT_DB_VERSION}). Restart HA Boss to upgrade it.",
             )
 
         if current_version > CURRENT_DB_VERSION:

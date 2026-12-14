@@ -11,7 +11,7 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy import select
@@ -584,3 +584,27 @@ def test_registry_upgrades_v12_to_current() -> None:
     migrations = MIGRATION_REGISTRY.get_migrations_for_upgrade(12, CURRENT_DB_VERSION)
     assert [m.target_version for m in migrations] == [13]
     assert MIGRATION_REGISTRY.get_migrations_for_upgrade(13, 13) == []
+
+
+@pytest.mark.asyncio
+async def test_backup_never_overwrites_an_earlier_backup(tmp_path: Path) -> None:
+    """Two backups in the same second get distinct files; the first keeps its content."""
+    db_path = tmp_path / "ha_boss.db"
+    db = Database(db_path)
+    await db.init_db()
+    frozen = MagicMock(wraps=datetime)
+    frozen.now.return_value = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
+    try:
+        with patch("ha_boss.core.database.datetime", frozen):
+            first = await db._backup_database(12)
+            original = first.read_bytes()
+            async with db.engine.begin() as conn:
+                await conn.exec_driver_sql("CREATE TABLE marker (x INTEGER)")
+            second = await db._backup_database(12)
+    finally:
+        await db.close()
+
+    assert first != second
+    assert first.exists() and second.exists()
+    assert first.read_bytes() == original
+    assert second.name == "ha_boss_v12_backup_20260101_120000_1.db"
