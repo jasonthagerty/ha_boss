@@ -29,11 +29,10 @@ healthcheck).
 
 > `core/config_service.py` was removed in Phase 6. `HealingConfig`,
 > `IntelligenceConfig`, and `OutcomeValidationConfig` no longer exist in
-> `core/config.py`. The ORM models for the removed features are gone too; their
-> tables are left in place in existing databases (unused, still created by the old
-> migrations) but are not created on a fresh install. Don't build on them. The one
-> exception is `state_history`: `Database.cleanup_old_records` still prunes its old rows
-> (raw SQL, only if the table exists) so upgraded databases drain.
+> `core/config.py`. The ORM models for the removed features are gone too, and so are
+> their tables: the v13 migration drops every table the ORM doesn't model. The ORM
+> in `core/database.py` is the whole schema; there is no `instance_id` column (HA Boss
+> monitors one Home Assistant).
 
 ## Architecture (current packages under `ha_boss/`)
 
@@ -74,9 +73,14 @@ CLI entry point: `haboss = ha_boss.cli.commands:app`.
 
 - Async for all I/O; complete type hints; Google-style docstrings on public APIs.
 - Line length 100 (black + ruff).
-- New config → Pydantic models in `core/config.py`. New tables/columns → a
-  migration in `core/migrations/` (register it + bump `CURRENT_DB_VERSION`; each
-  migration inserts its own `schema_version` row).
+- New config → Pydantic models in `core/config.py`. New tables/columns → change
+  the ORM, plus a migration in `core/migrations/` (register it + bump
+  `CURRENT_DB_VERSION`; each migration inserts its own `schema_version` row). Schema
+  v13 squashed v3–v12: only v12 databases upgrade (one rebuild to the ORM schema),
+  older ones are refused. That rebuild creates the *current* ORM tables, so a later
+  migration must be a no-op for changes a v12 → v13 upgrade already made (e.g. check
+  `PRAGMA table_info` before `ADD COLUMN`). Upgrade tests load the v12 SQL fixtures
+  in `tests/core/fixtures/`.
 - Tests mirror source layout under `tests/`; keep coverage high; new behavior
   needs tests.
 - Keep PRs small and focused.

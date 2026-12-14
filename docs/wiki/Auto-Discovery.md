@@ -273,7 +273,7 @@ Discovery stores data in 7 new tables:
 ### Audit Table
 - **`discovery_refreshes`** - Discovery run history
 
-See [Database Migrations](Database-Migrations.md) for schema details.
+See [Database Migrations](../DATABASE_MIGRATIONS.md) for schema details.
 
 ## Performance
 

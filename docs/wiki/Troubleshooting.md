@@ -1547,7 +1547,11 @@ fi
 - Container fails to start after update
 - Table/column doesn't exist errors
 
-**Note**: HA Boss currently uses automatic schema creation (no formal migrations). Future versions may include Alembic migrations.
+**Note**: HA Boss migrates its database automatically on startup, after copying it to
+`<name>_v<N>_backup_<timestamp>.db` next to the database. Only databases at schema v12
+or later can be upgraded; for an older one, startup fails with an error explaining the
+two options (run the previous release, commit `f63bc3c`, once; or delete the database).
+See [Database Migrations](../DATABASE_MIGRATIONS.md).
 
 **Diagnostic Commands**:
 
@@ -1558,9 +1562,8 @@ docker-compose exec haboss sqlite3 /data/ha_boss.db ".schema"
 # Check tables
 docker-compose exec haboss sqlite3 /data/ha_boss.db ".tables"
 
-# Check for migration table (future)
-docker-compose exec haboss sqlite3 /data/ha_boss.db \
-  "SELECT * FROM alembic_version;" 2>/dev/null
+# Check the schema versions applied
+docker-compose exec haboss sqlite3 /data/ha_boss.db "SELECT * FROM schema_version;"
 ```
 
 **Solutions**:

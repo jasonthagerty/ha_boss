@@ -180,9 +180,10 @@ SQLAlchemy async ORM with structured schema:
   results (which entities your automations/scenes/scripts reference)
 - `discovery_refreshes`: discovery run history
 
-Entity states are kept in memory only (not persisted). Databases created by older
-versions keep the unused `entities`, `integrations` and `state_history` tables;
-`state_history` rows still age out per `database.retention_days`.
+Entity states are kept in memory only (not persisted). The ORM models in
+`core/database.py` are the whole schema (v13): upgrading a v12 database rebuilds it to
+them and drops the tables of removed features (see
+[Database Migrations](../DATABASE_MIGRATIONS.md)).
 
 **Design Principles:**
 - Use type hints for all model fields
@@ -196,7 +197,6 @@ class HealthEvent(Base):
     __tablename__ = "health_events"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    instance_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     entity_id: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     event_type: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
     timestamp: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
