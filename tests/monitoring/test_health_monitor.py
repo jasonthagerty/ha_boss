@@ -1324,3 +1324,84 @@ class TestRecoveryRacingReport:
         assert sends == 1
         assert calls == []
         assert "sensor.test" in health_monitor._reported_issues
+
+
+class TestEpisodeIdentityDuringSend:
+    """Only a new unhealthy episode, not a restarted grace clock, ends a reported one."""
+
+    @staticmethod
+    def _monitor(
+        health_monitor: HealthMonitor, mock_state_tracker: StateTracker
+    ) -> list[HealthIssue]:
+        reported: list[HealthIssue] = []
+        mock_state_tracker.is_entity_monitored = AsyncMock(return_value=True)
+        health_monitor._persist_health_event = AsyncMock()  # type: ignore[method-assign]
+        health_monitor._issue_tracker["sensor.x"] = (
+            "unavailable",
+            datetime.now(UTC) - timedelta(hours=1),
+        )
+        return reported
+
+    @staticmethod
+    def _state(value: str) -> EntityState:
+        return EntityState(entity_id="sensor.x", state=value, last_updated=datetime.now(UTC))
+
+    @pytest.mark.asyncio
+    async def test_reconnect_during_send_keeps_the_alert(
+        self, health_monitor: HealthMonitor, mock_state_tracker: StateTracker
+    ) -> None:
+        """Regression: the settling window restarted first_detected for the still-down
+        entity mid-send, which read as "episode ended": the alert was dismissed, a
+        fake recovery persisted, and it re-alerted after settle + grace."""
+        reported = self._monitor(health_monitor, mock_state_tracker)
+
+        async def on_issue(issue: HealthIssue) -> None:
+            reported.append(issue)
+            if issue.issue_type == "unavailable":
+                # HA restarts while the alert goes out; the entity is still down
+                health_monitor.begin_settling_period(120)
+                await health_monitor.check_entity_state(self._state("unavailable"))
+
+        health_monitor.on_issue_detected = on_issue
+
+        await health_monitor.check_entity_state(self._state("unavailable"))
+
+        assert [i.issue_type for i in reported] == ["unavailable"]
+        assert "sensor.x" in health_monitor._reported_issues
+        health_monitor._persist_health_event.assert_awaited_once()  # no "recovered" row
+
+    @pytest.mark.asyncio
+    async def test_recovery_during_post_send_check_is_reported(
+        self, health_monitor: HealthMonitor, mock_state_tracker: StateTracker
+    ) -> None:
+        """A recovery handled while the reporter awaits its post-send checks is not lost."""
+        reported = self._monitor(health_monitor, mock_state_tracker)
+        checks = 0
+
+        async def is_monitored(_entity_id: str) -> bool:
+            nonlocal checks
+            checks += 1
+            if checks == 1:
+                await health_monitor.check_entity_state(self._state("on"))
+            return True
+
+        mock_state_tracker.is_entity_monitored = AsyncMock(side_effect=is_monitored)
+
+        async def on_issue(issue: HealthIssue) -> None:
+            reported.append(issue)
+
+        health_monitor.on_issue_detected = on_issue
+
+        await health_monitor.check_entity_state(self._state("unavailable"))
+
+        assert [i.issue_type for i in reported] == ["unavailable", "recovered"]
+        assert "sensor.x" not in health_monitor._reported_issues
+        assert "sensor.x" not in health_monitor._issue_tracker
+
+        # The next real episode alerts again
+        health_monitor._issue_tracker["sensor.x"] = (
+            "unavailable",
+            datetime.now(UTC) - timedelta(hours=1),
+        )
+        await health_monitor.check_entity_state(self._state("unavailable"))
+        assert [i.issue_type for i in reported] == ["unavailable", "recovered", "unavailable"]
