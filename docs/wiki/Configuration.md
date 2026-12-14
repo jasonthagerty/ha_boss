@@ -143,6 +143,7 @@ Entity monitoring configuration for state tracking and health checks.
 | `unavailable_ok` | list[string] | `[]` | - | Entity patterns for which `unavailable` is normal (e.g. a TV that reports unavailable when off). Matching entities aren't alerted for `unavailable` or `unknown` |
 | `unknown_ok_domains` | list[string] | `button`, `input_button`, `scene`, `event`, `notify`, `conversation`, `tts`, `stt`, `wake_word`, `ai_task` | - | Domains whose normal state is `unknown` (state is the last-used timestamp, `unknown` until first use). `unknown` isn't alerted for them; `unavailable` still is. Setting it replaces the default list |
 | `grace_period_seconds` | integer | `300` | ≥ 0 | Grace period before entity considered unavailable |
+| `reconnect_settle_seconds` | integer | `120` | ≥ 0 | After every WebSocket connect, including the first at startup, issue reporting waits this long so a Home Assistant restart doesn't alert on everything; an entity alerts a full grace period after its last check in the window. `0` disables |
 | `stale_entities` | list | `[]` | glob patterns | Entities to check for staleness. **Empty = stale detection off.** HA only updates `last_updated` on a state change, so list only entities expected to change regularly |
 | `stale_threshold_seconds` | integer | `3600` | ≥ 0 | Seconds without a state change before a `stale_entities` match is stale |
 | `snapshot_interval_seconds` | integer | `300` | ≥ 60 | REST API snapshot interval for validation |
