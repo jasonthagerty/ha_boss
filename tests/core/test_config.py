@@ -19,6 +19,7 @@ from ha_boss.core.config import (
     MonitoringConfig,
     RESTConfig,
     load_config,
+    resolve_config_path,
 )
 from ha_boss.core.exceptions import ConfigurationError
 
@@ -951,3 +952,17 @@ def test_no_section_field_reads_its_bare_env_var(tmp_path, clean_env, path, fiel
     clean_env.setenv(path.rsplit(".", 1)[-1].upper(), _valid_non_default(field))
 
     assert _get_dotted(load_config(config_file), path) == expected
+
+
+def test_resolve_config_path_precedence(tmp_path, monkeypatch):
+    """--config > CONFIG_PATH > search paths; the same answer load_config uses."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("CONFIG_PATH", raising=False)
+    (tmp_path / "config").mkdir()
+    found = _minimal_config(tmp_path / "config" / "config.yaml", "production")
+    chosen = _minimal_config(tmp_path / "chosen.yaml", "testing")
+
+    assert resolve_config_path() == found.relative_to(tmp_path)
+    monkeypatch.setenv("CONFIG_PATH", str(chosen))
+    assert resolve_config_path() == chosen
+    assert resolve_config_path("explicit.yaml") == Path("explicit.yaml")

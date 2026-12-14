@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -14,7 +13,7 @@ from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 
-from ha_boss.core.config import Config, load_config
+from ha_boss.core.config import Config, load_config, resolve_config_path
 from ha_boss.core.database import Database
 from ha_boss.core.exceptions import (
     ConfigurationError,
@@ -469,10 +468,7 @@ def validate_config(
         config = load_config(config_path)
 
         console.print("[green]✓[/green] Configuration file valid")
-        loaded_from = (
-            config_path or os.environ.get("CONFIG_PATH", "").strip() or "default locations"
-        )
-        console.print(f"[dim]  Loaded from: {loaded_from}[/dim]")
+        console.print(f"[dim]  Loaded from: {resolve_config_path(config_path)}[/dim]")
 
         # Show configuration summary
         table = Table(title="\nConfiguration Summary", show_header=False)
