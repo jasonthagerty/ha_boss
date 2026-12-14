@@ -678,6 +678,8 @@ async def test_reload_refresh_deferred_logs_no_error(mock_config, caplog):
 
     with caplog.at_level("DEBUG"):
         await client._handle_service_call({"domain": "automation", "service": "reload"})
+        assert client._refresh_task is not None
+        await client._refresh_task
 
     discovery.discover_and_refresh.assert_awaited_once_with(
         trigger_type="event", trigger_source="automation_reload"
@@ -692,6 +694,8 @@ async def test_reload_refresh_failure_logged_as_error(mock_config, caplog):
     client = WebSocketClient(mock_config, entity_discovery=discovery)
 
     await client._handle_service_call({"domain": "script", "service": "reload"})
+    assert client._refresh_task is not None
+    await client._refresh_task
 
     assert "Discovery refresh failed after script reload: boom" in caplog.text
 
@@ -731,3 +735,96 @@ async def test_stop_cancels_listen_loop_and_in_flight_handler(mock_config):
 
     assert cancelled == [True]
     mock_reconnect.assert_not_awaited()
+
+
+def _blocking_discovery() -> tuple[MagicMock, asyncio.Event, list[str]]:
+    """Discovery whose refreshes block until the returned event is set.
+
+    Returns:
+        (discovery mock, release event, trigger_source of each refresh started)
+    """
+    release = asyncio.Event()
+    sources: list[str] = []
+
+    async def refresh(trigger_type: str, trigger_source: str) -> dict[str, int]:
+        sources.append(trigger_source)
+        await release.wait()
+        return {}
+
+    discovery = MagicMock()
+    discovery.discover_and_refresh = AsyncMock(side_effect=refresh)
+    return discovery, release, sources
+
+
+_AUTOMATION_RELOAD = {
+    "type": "event",
+    "event": {
+        "event_type": "call_service",
+        "data": {"domain": "automation", "service": "reload"},
+    },
+}
+
+
+@pytest.mark.asyncio
+async def test_reload_refresh_does_not_block_event_handling(mock_config):
+    """A reload-triggered refresh runs beside the listen loop, not inside it.
+
+    Regression: the refresh (~10 s of REST calls in production) ran inline, so no
+    state_changed event was handled until it finished.
+    """
+    discovery, release, sources = _blocking_discovery()
+    on_state_changed = AsyncMock()
+    client = WebSocketClient(
+        mock_config, entity_discovery=discovery, on_state_changed=on_state_changed
+    )
+    state_event = {"type": "event", "event": {"event_type": "state_changed", "data": {"x": 1}}}
+
+    await asyncio.wait_for(client._handle_message(_AUTOMATION_RELOAD), timeout=1)
+    await asyncio.wait_for(client._handle_message(state_event), timeout=1)
+    await asyncio.sleep(0)
+
+    on_state_changed.assert_awaited_once_with({"x": 1})
+    assert sources == ["automation_reload"]  # started, still running
+    release.set()
+    assert client._refresh_task is not None
+    await client._refresh_task
+
+
+@pytest.mark.asyncio
+async def test_reload_burst_coalesces_into_one_follow_up(mock_config):
+    """Reloads arriving while a refresh runs trigger exactly one more refresh."""
+    discovery, release, sources = _blocking_discovery()
+    client = WebSocketClient(mock_config, entity_discovery=discovery)
+
+    reload = {"domain": "automation", "service": "reload"}
+    await asyncio.wait_for(client._handle_service_call(reload), timeout=1)
+    await asyncio.sleep(0)  # first refresh starts and blocks
+    for domain in ("script", "automation", "scene", "script"):
+        await client._handle_service_call({"domain": domain, "service": "reload"})
+    release.set()
+    assert client._refresh_task is not None
+    await client._refresh_task
+
+    assert sources == ["automation_reload", "automation+scene+script_reload"]
+
+
+@pytest.mark.asyncio
+async def test_stop_cancels_reload_refresh(mock_config):
+    """A reload-triggered refresh in flight is cancelled (and awaited) by stop()."""
+    discovery, _release, sources = _blocking_discovery()
+    client = WebSocketClient(mock_config, entity_discovery=discovery)
+
+    reload = {"domain": "scene", "service": "reload"}
+    await asyncio.wait_for(client._handle_service_call(reload), timeout=1)
+    await asyncio.sleep(0)
+    task = client._refresh_task
+    assert task is not None and sources == ["scene_reload"]
+    # A reload queued behind it must not run after stop() either
+    await client._handle_service_call({"domain": "automation", "service": "reload"})
+
+    await client.stop()
+
+    assert task.cancelled()
+    assert client._refresh_task is None
+    await asyncio.sleep(0)
+    assert sources == ["scene_reload"]
