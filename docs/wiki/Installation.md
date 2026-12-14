@@ -443,7 +443,8 @@ TZ=America/New_York
 # config.yaml does not set logging.level (the shipped templates do: edit it there)
 LOGGING__LEVEL=INFO
 
-# Operational mode: production, dry_run, testing
+# Operational mode: production, dry_run, testing. Only applies when
+# config.yaml does not set mode (the shipped templates leave it unset)
 MODE=production
 
 # Email notifications (future feature)
@@ -473,7 +474,7 @@ logging:
 database:
   path: "/data/ha_boss.db"
 
-mode: "production"
+# mode: "production"  # the default; unset so the MODE env var can set it
 ```
 
 #### Key Configuration Sections
@@ -598,7 +599,7 @@ logging:
 database:
   retention_days: 90             # Keep 3 months of history
 
-mode: "production"
+mode: "production"               # overrides MODE; delete this line to set it via MODE
 ```
 
 ### Development/Testing (Aggressive)
@@ -636,7 +637,7 @@ monitoring:
     - "alarm_control_panel.*"    # Security system
   grace_period_seconds: 300
 
-mode: "production"
+mode: "production"               # overrides MODE; delete this line to set it via MODE
 ```
 
 ## Troubleshooting
@@ -803,6 +804,8 @@ Edit `config/config.yaml`:
 ```yaml
 mode: "dry_run"
 ```
+
+(Or set `MODE=dry_run` in the environment; it applies only when config.yaml does not set `mode`.)
 
 Restart and watch logs:
 ```bash

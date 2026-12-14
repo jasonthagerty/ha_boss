@@ -19,6 +19,7 @@ from ha_boss.core.config import (
     MonitoringConfig,
     RESTConfig,
     load_config,
+    resolve_config_path,
 )
 from ha_boss.core.exceptions import ConfigurationError
 
@@ -210,6 +211,69 @@ def test_load_config_file_not_found():
     """Test error when config file doesn't exist."""
     with pytest.raises(ConfigurationError, match="not found"):
         load_config("/nonexistent/config.yaml")
+
+
+def _minimal_config(path: Path, mode: str) -> Path:
+    path.write_text(yaml.dump({"home_assistant": {"url": "http://h", "token": "t"}, "mode": mode}))
+    return path
+
+
+def test_load_config_uses_config_path_env(tmp_path, monkeypatch):
+    """With no explicit path, CONFIG_PATH wins over the search paths."""
+    monkeypatch.chdir(tmp_path)
+    _minimal_config(tmp_path / "config.yaml", "production")  # what the search would find
+    env_file = _minimal_config(tmp_path / "elsewhere.yaml", "testing")
+    monkeypatch.setenv("CONFIG_PATH", str(env_file))
+
+    assert load_config().mode == "testing"
+
+
+def test_load_config_explicit_path_beats_config_path_env(tmp_path, monkeypatch):
+    """An explicit path (CLI --config) wins over CONFIG_PATH."""
+    explicit = _minimal_config(tmp_path / "explicit.yaml", "dry_run")
+    monkeypatch.setenv("CONFIG_PATH", str(_minimal_config(tmp_path / "env.yaml", "testing")))
+
+    assert load_config(explicit).mode == "dry_run"
+
+
+def test_load_config_config_path_env_missing_file(tmp_path, monkeypatch):
+    """A CONFIG_PATH naming a missing file is an error, not a fallback to the search paths."""
+    monkeypatch.chdir(tmp_path)
+    _minimal_config(tmp_path / "config.yaml", "production")
+    monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "missing.yaml"))
+
+    with pytest.raises(ConfigurationError, match="CONFIG_PATH points to a missing file"):
+        load_config()
+
+
+def test_load_config_config_path_env_is_trimmed_and_expanded(tmp_path, monkeypatch):
+    """Surrounding whitespace (e.g. from a .env line) is ignored and ~ expands."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    _minimal_config(tmp_path / "config.yaml", "production")
+    _minimal_config(tmp_path / "chosen.yaml", "testing")
+    monkeypatch.setenv("CONFIG_PATH", "  ~/chosen.yaml  ")
+
+    assert load_config().mode == "testing"
+
+
+def test_load_config_config_path_env_directory_is_rejected(tmp_path, monkeypatch):
+    """A CONFIG_PATH naming a directory gets a clear error."""
+    monkeypatch.chdir(tmp_path)
+    _minimal_config(tmp_path / "config.yaml", "production")
+    monkeypatch.setenv("CONFIG_PATH", str(tmp_path))
+
+    with pytest.raises(ConfigurationError, match="CONFIG_PATH is not a file"):
+        load_config()
+
+
+def test_load_config_empty_config_path_env_uses_search_paths(tmp_path, monkeypatch):
+    """An empty CONFIG_PATH counts as unset."""
+    monkeypatch.chdir(tmp_path)
+    _minimal_config(tmp_path / "config.yaml", "testing")
+    monkeypatch.setenv("CONFIG_PATH", "")
+
+    assert load_config().mode == "testing"
 
 
 def test_load_config_invalid_yaml(tmp_path):
@@ -686,6 +750,16 @@ def test_mode_env_var(tmp_path, clean_env):
     assert load_config(config_file).mode == "dry_run"
 
 
+def test_config_yaml_mode_wins_over_mode_env_var(tmp_path, clean_env):
+    """A mode set in config.yaml beats MODE (env vars only fill unset keys)."""
+    clean_env.setenv("MODE", "dry_run")
+    config_file = _write_config(
+        tmp_path, {"home_assistant": {"url": "http://h", "token": "t"}, "mode": "production"}
+    )
+
+    assert load_config(config_file).mode == "production"
+
+
 SIBLING_KEYS = {
     "monitoring": {"exclude": []},
     "notifications": {"mobile_push_services": []},
@@ -878,3 +952,17 @@ def test_no_section_field_reads_its_bare_env_var(tmp_path, clean_env, path, fiel
     clean_env.setenv(path.rsplit(".", 1)[-1].upper(), _valid_non_default(field))
 
     assert _get_dotted(load_config(config_file), path) == expected
+
+
+def test_resolve_config_path_precedence(tmp_path, monkeypatch):
+    """--config > CONFIG_PATH > search paths; the same answer load_config uses."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("CONFIG_PATH", raising=False)
+    (tmp_path / "config").mkdir()
+    found = _minimal_config(tmp_path / "config" / "config.yaml", "production")
+    chosen = _minimal_config(tmp_path / "chosen.yaml", "testing")
+
+    assert resolve_config_path() == found.relative_to(tmp_path)
+    monkeypatch.setenv("CONFIG_PATH", str(chosen))
+    assert resolve_config_path() == chosen
+    assert resolve_config_path("explicit.yaml") == Path("explicit.yaml")

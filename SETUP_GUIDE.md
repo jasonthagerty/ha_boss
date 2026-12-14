@@ -432,10 +432,11 @@ notifications:
 
 ```yaml
 # Operational mode
-# - production: Normal operation
+# - production: Normal operation (the default)
 # - dry_run: Log actions but don't execute
 # - testing: Use test HA instance
-mode: "production"
+# Left unset so the MODE environment variable can choose it; setting it here overrides MODE.
+# mode: "production"
 ```
 
 #### Logging Configuration
@@ -515,7 +516,7 @@ logging:
 database:
   path: "data/ha_boss.db"
 
-mode: "production"
+# mode: "production"  # the default; unset so the MODE env var can set it
 ```
 
 #### Production Configuration (Conservative)
@@ -554,7 +555,7 @@ database:
   path: "/data/ha_boss.db"
   retention_days: 90        # Keep 3 months of history
 
-mode: "production"
+# mode: "production"  # the default; unset so the MODE env var can set it
 ```
 
 #### Development/Testing Configuration (Aggressive)
@@ -586,6 +587,7 @@ database:
   path: "/data/ha_boss_dev.db"
   retention_days: 7         # Short retention for testing
 
+# Set here, so the MODE env var is ignored; delete this line to choose the mode via MODE.
 mode: "testing"
 ```
 

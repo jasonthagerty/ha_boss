@@ -6,7 +6,7 @@ import pytest
 from typer.testing import CliRunner
 
 from ha_boss.cli.commands import app
-from ha_boss.core.config import Config, HomeAssistantConfig
+from ha_boss.core.config import Config, HomeAssistantConfig, load_config
 
 runner = CliRunner()
 
@@ -53,6 +53,26 @@ class TestInitCommand:
         assert (temp_dirs["config"] / "config.yaml").exists()
         assert (temp_dirs["config"] / ".env").exists()
         assert "Initialization complete" in result.stdout
+
+    def test_init_config_mode_settable_by_env(self, temp_dirs, monkeypatch):
+        """The config.yaml written by init leaves mode unset, so MODE takes effect."""
+        result = runner.invoke(
+            app,
+            [
+                "init",
+                "--config-dir",
+                str(temp_dirs["config"]),
+                "--data-dir",
+                str(temp_dirs["data"]),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        monkeypatch.chdir(temp_dirs["tmp"])
+        monkeypatch.setenv("HA_URL", "http://h:8123")
+        monkeypatch.setenv("HA_TOKEN", "t")
+        monkeypatch.setenv("MODE", "dry_run")
+
+        assert load_config(temp_dirs["config"] / "config.yaml").mode == "dry_run"
 
     def test_init_force_overwrites(self, temp_dirs):
         """Test that init --force overwrites existing files."""
@@ -185,6 +205,19 @@ class TestConfigValidateCommand:
 
         assert result.exit_code == 1
         assert "Invalid config" in result.stdout or "error" in result.stdout.lower()
+
+    @patch("ha_boss.cli.commands._check_ha_connection")
+    def test_validate_config_reads_config_path_env(self, mock_check, tmp_path, monkeypatch):
+        """Without --config, the CLI loads the file named by CONFIG_PATH."""
+        monkeypatch.chdir(tmp_path)  # no config.yaml on the search paths
+        config_file = tmp_path / "custom.yaml"
+        config_file.write_text("home_assistant:\n  url: http://h:8123\n  token: t\nmode: testing\n")
+
+        result = runner.invoke(app, ["config", "validate"], env={"CONFIG_PATH": str(config_file)})
+
+        assert result.exit_code == 0, result.stdout
+        assert "testing" in result.stdout
+        assert f"Loaded from: {config_file}" in result.stdout.replace("\n", "")
 
 
 class TestDbCleanupCommand:

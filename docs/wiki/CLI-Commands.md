@@ -109,7 +109,7 @@ haboss start [OPTIONS]
 **Options:**
 | Option | Short | Default | Description |
 |--------|-------|---------|-------------|
-| `--config` | `-c` | Auto-detect | Path to configuration file |
+| `--config` | `-c` | `$CONFIG_PATH`, else auto-detect | Path to configuration file |
 | `--foreground` | `-f` | `false` | Run in foreground (don't daemonize) |
 
 **Examples:**
@@ -153,7 +153,7 @@ haboss status [OPTIONS]
 **Options:**
 | Option | Short | Default | Description |
 |--------|-------|---------|-------------|
-| `--config` | `-c` | Auto-detect | Path to configuration file |
+| `--config` | `-c` | `$CONFIG_PATH`, else auto-detect | Path to configuration file |
 | `--verbose` | `-v` | `false` | Show detailed status information |
 
 **Examples:**
@@ -214,7 +214,7 @@ haboss config validate [OPTIONS]
 **Options:**
 | Option | Short | Default | Description |
 |--------|-------|---------|-------------|
-| `--config` | `-c` | Auto-detect | Path to configuration file |
+| `--config` | `-c` | `$CONFIG_PATH`, else auto-detect | Path to configuration file |
 
 **Examples:**
 ```bash
@@ -279,7 +279,7 @@ haboss db cleanup [OPTIONS]
 | Option | Short | Default | Description |
 |--------|-------|---------|-------------|
 | `--days` | `-d` | `30` | Delete records older than this many days |
-| `--config` | `-c` | Auto-detect | Path to configuration file |
+| `--config` | `-c` | `$CONFIG_PATH`, else auto-detect | Path to configuration file |
 | `--dry-run` | | `false` | Show what would be deleted without deleting |
 
 **Examples:**
@@ -473,7 +473,7 @@ The CLI respects these environment variables:
 
 | Variable | Description | Example |
 |----------|-------------|---------|
-| `CONFIG_PATH` | Override default config path | `/etc/haboss/config.yaml` |
+| `CONFIG_PATH` | Config file to use when `--config` is not given (precedence: `--config` > `CONFIG_PATH` > search paths; a missing file is an error) | `/etc/haboss/config.yaml` |
 | `HA_URL` | Home Assistant URL | `http://homeassistant.local:8123` |
 | `HA_TOKEN` | Long-lived access token | `eyJ0eXAiOiJKV1...` |
 

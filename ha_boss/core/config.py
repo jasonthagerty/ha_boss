@@ -690,11 +690,41 @@ class Config(BaseSettings):
         return self.mode == "dry_run"
 
 
+def resolve_config_path(config_path: Path | str | None = None) -> Path:
+    """Return the config file to load: --config, else CONFIG_PATH, else the search paths.
+
+    Args:
+        config_path: Explicit path (e.g. from --config); wins when given.
+
+    Returns:
+        Path of the config file to load (not checked for existence when explicit).
+
+    Raises:
+        ConfigurationError: CONFIG_PATH names a missing file or a directory, or no
+            config file is found on the search paths.
+    """
+    if config_path is not None:
+        return Path(config_path)
+    if env_path := os.environ.get("CONFIG_PATH", "").strip():
+        path = Path(env_path).expanduser()
+        if not path.exists():
+            raise ConfigurationError(f"CONFIG_PATH points to a missing file: {path}")
+        if not path.is_file():
+            raise ConfigurationError(f"CONFIG_PATH is not a file: {path}")
+        return path
+    for path in (Path("config.yaml"), Path("config/config.yaml"), Path("/config/config.yaml")):
+        if path.exists():
+            return path
+    raise ConfigurationError("No configuration file found. Create config.yaml or set CONFIG_PATH")
+
+
 def load_config(config_path: Path | str | None = None) -> Config:
     """Load configuration from YAML file and environment variables.
 
     Args:
-        config_path: Path to config.yaml file. If None, uses default locations:
+        config_path: Path to config.yaml file. If None, uses the ``CONFIG_PATH``
+                    environment variable when it is set (the file must exist),
+                    otherwise the first of these that exists:
                     - ./config.yaml
                     - ./config/config.yaml
                     - /config/config.yaml
@@ -705,24 +735,9 @@ def load_config(config_path: Path | str | None = None) -> Config:
     Raises:
         ConfigurationError: If configuration is invalid or cannot be loaded
     """
-    # Find config file
-    if config_path is None:
-        search_paths = [
-            Path("config.yaml"),
-            Path("config/config.yaml"),
-            Path("/config/config.yaml"),
-        ]
-        for path in search_paths:
-            if path.exists():
-                config_path = path
-                break
-
-    if config_path is None:
-        raise ConfigurationError(
-            "No configuration file found. Create config.yaml or set CONFIG_PATH"
-        )
-
-    config_path = Path(config_path)
+    # Find config file: explicit path > CONFIG_PATH > search paths
+    config_path = resolve_config_path(config_path)
+    # Only an explicit path can be missing here; resolve_config_path checks the others
     if not config_path.exists():
         raise ConfigurationError(f"Configuration file not found: {config_path}")
 
