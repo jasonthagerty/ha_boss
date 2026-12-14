@@ -104,6 +104,28 @@ def test_example_absolute_data_paths_use_slash_data(
             assert Path(data_path).parts[:2] == ("/", "data"), data_path
 
 
+# Templates that set ``mode`` on purpose. Every other template leaves it unset so the
+# MODE environment variable can choose it (a key set in config.yaml wins over its variable).
+MODE_PINNED = {
+    "config.yaml": "deployment-local file, not a template",
+    "config-dev.yaml": "pins the testing label for a dev instance",
+}
+
+
+@pytest.mark.parametrize(
+    "path", [p for p in EXAMPLES if p.name not in MODE_PINNED], ids=lambda p: p.name
+)
+def test_example_mode_settable_by_env(
+    path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MODE=dry_run takes effect with a shipped template (which leaves mode unset)."""
+    monkeypatch.chdir(tmp_path)  # no stray .env
+    _set_placeholder_env(path, monkeypatch)
+    monkeypatch.setenv("MODE", "dry_run")
+
+    assert load_config(path).mode == "dry_run"
+
+
 def test_unknown_key_check_catches_stale_keys() -> None:
     """Guard against the checker itself going vacuous."""
     stale = {

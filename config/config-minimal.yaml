@@ -20,4 +20,4 @@ logging:
 database:
   path: "/data/ha_boss.db"
 
-mode: "production"
+# mode: "production"  # the default; unset so the MODE env var can set it

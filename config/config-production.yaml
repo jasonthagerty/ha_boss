@@ -51,4 +51,4 @@ rest:
   retry_attempts: 3
   retry_base_delay_seconds: 1.0
 
-mode: "production"
+# mode: "production"  # the default; unset so the MODE env var can set it

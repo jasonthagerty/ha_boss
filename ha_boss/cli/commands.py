@@ -13,7 +13,7 @@ from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 
-from ha_boss.core.config import Config, load_config
+from ha_boss.core.config import Config, load_config, resolve_config_path
 from ha_boss.core.database import Database
 from ha_boss.core.exceptions import (
     ConfigurationError,
@@ -184,8 +184,9 @@ self_test:
   result_entity_id: "input_text.ha_boss_selftest_result"
   version_poll_interval_seconds: 3600
 
-# production = real notifications; dry_run = log only
-mode: production
+# production = real notifications (the default); dry_run = log only.
+# Left unset so the MODE environment variable can choose it; setting it here overrides MODE.
+# mode: production
 
 logging:
   level: INFO
@@ -467,7 +468,7 @@ def validate_config(
         config = load_config(config_path)
 
         console.print("[green]✓[/green] Configuration file valid")
-        console.print(f"[dim]  Loaded from: {config_path or 'default locations'}[/dim]")
+        console.print(f"[dim]  Loaded from: {resolve_config_path(config_path)}[/dim]")
 
         # Show configuration summary
         table = Table(title="\nConfiguration Summary", show_header=False)
