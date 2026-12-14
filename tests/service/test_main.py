@@ -165,16 +165,20 @@ class TestHABossServiceStart:
         client: AsyncMock,
         spawned: list[str] | None = None,
         discovery_error: Exception | None = None,
+        real_websocket: bool = False,
     ) -> dict[str, Any]:
         """Start the service with every component mocked except the integration classifier.
 
         Background tasks are not run; when ``spawned`` is given, the name of each
         coroutine handed to ``asyncio.create_task`` is appended to it. With
-        ``discovery_error``, the startup entity discovery raises it.
+        ``discovery_error``, the startup entity discovery raises it. With
+        ``real_websocket``, the real WebSocketClient is built (patch its start()).
 
         Returns:
             The EntityDiscoveryService and StateTracker class mocks.
         """
+        from ha_boss.monitoring.websocket_client import WebSocketClient
+
         with (
             patch("ha_boss.service.main.Database") as mock_db_class,
             patch("ha_boss.core.ha_client.HomeAssistantClient", return_value=client),
@@ -187,7 +191,10 @@ class TestHABossServiceStart:
             patch("ha_boss.service.main.HealthMonitor", return_value=AsyncMock()),
             patch("ha_boss.service.main.NotificationEscalator"),
             patch("ha_boss.service.main.NotificationManager"),
-            patch("ha_boss.service.main.WebSocketClient", return_value=AsyncMock()),
+            patch(
+                "ha_boss.service.main.WebSocketClient",
+                **({"new": WebSocketClient} if real_websocket else {"return_value": AsyncMock()}),
+            ),
         ):
             mock_db = AsyncMock()
             mock_db.validate_version = AsyncMock(return_value=(True, "current"))
@@ -420,6 +427,219 @@ class TestHABossServiceStop:
 
         assert service.state == ServiceState.STOPPED
 
+    @pytest.mark.asyncio
+    async def test_stop_stops_producers_before_consumers(self, service: HABossService) -> None:
+        """Nothing that feeds the health monitor may still run once it is stopped.
+
+        Regression: the health monitor was stopped first, then the periodic discovery
+        refresh and the WebSocket client (with any reload-triggered refresh in flight),
+        so a refresh finishing during shutdown reconciled into a stopped monitor.
+        """
+        order: list[str] = []
+
+        def recorder(name: str) -> AsyncMock:
+            return AsyncMock(side_effect=lambda *_a, **_k: order.append(name))
+
+        service.state = ServiceState.RUNNING
+        service.websocket_client = MagicMock(stop=recorder("websocket"))
+        service.entity_discovery = MagicMock(stop_periodic_refresh=recorder("periodic_discovery"))
+        service.action_verifier = MagicMock(shutdown=recorder("action_verifier"))
+        service.health_monitor = MagicMock(stop=recorder("health_monitor"))
+        service.ha_client = MagicMock(close=recorder("ha_client"))
+        service.database = MagicMock(close=recorder("database"))
+
+        async def background() -> None:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                order.append("background_task")
+
+        service._spawn(background(), "initial_discovery_retry")
+        await asyncio.sleep(0)
+
+        await service.stop()
+
+        assert order == [
+            "websocket",
+            "background_task",
+            "periodic_discovery",
+            "action_verifier",
+            "health_monitor",
+            "ha_client",
+            "database",
+        ]
+        assert service._tasks == []
+        assert service.state == ServiceState.STOPPED
+
+    @pytest.mark.asyncio
+    async def test_stop_logs_background_task_failure(
+        self, service: HABossService, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A task that fails while being cancelled is logged; stop() still completes."""
+        service.state = ServiceState.RUNNING
+        service.health_monitor = MagicMock(stop=AsyncMock())
+
+        async def fails_on_cancel() -> None:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                raise RuntimeError("boom") from None
+
+        service._spawn(fails_on_cancel(), "periodic_heartbeat")
+        await asyncio.sleep(0)
+
+        await service.stop()
+
+        assert service.state == ServiceState.STOPPED
+        service.health_monitor.stop.assert_awaited_once()
+        assert "Background task periodic_heartbeat failed during shutdown: boom" in caplog.text
+
+
+class TestStopDuringStartup:
+    """stop() while start() is still running ends in one clean, stopped state."""
+
+    @staticmethod
+    async def _start_and_stop(
+        service: HABossService, init_error: Exception | None = None
+    ) -> tuple[list[Any], MagicMock, MagicMock]:
+        gate = asyncio.Event()
+
+        async def slow_init() -> None:
+            await gate.wait()  # e.g. waiting for Home Assistant
+            if init_error is not None:
+                raise init_error
+
+        db = MagicMock(init_db=AsyncMock(), close=AsyncMock())
+        db.validate_version = AsyncMock(return_value=(True, "current"))
+        with (
+            patch("ha_boss.service.main.Database", return_value=db),
+            patch.object(service, "_initialize_components", new=slow_init),
+            patch.object(service, "_start_background_tasks") as start_tasks,
+        ):
+            starter = asyncio.create_task(service.start())
+            for _ in range(3):
+                await asyncio.sleep(0)
+            assert service.state == ServiceState.STARTING
+            stopper = asyncio.create_task(service.stop())
+            for _ in range(3):
+                await asyncio.sleep(0)
+            gate.set()
+            results = await asyncio.gather(starter, stopper, return_exceptions=True)
+        return results, db, start_tasks
+
+    @pytest.mark.asyncio
+    async def test_startup_aborts_into_one_cleanup(self, service: HABossService) -> None:
+        """Regression: stop() cleaned up while start() carried on, which then spawned
+        background tasks and set RUNNING after STOPPED."""
+        results, db, start_tasks = await self._start_and_stop(service)
+
+        assert results == [None, None]
+        assert service.state == ServiceState.STOPPED
+        start_tasks.assert_not_called()
+        db.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_startup_failure_while_stopping(self, service: HABossService) -> None:
+        """start() failing while stop() waits: one cleanup, the error still raised."""
+        results, db, start_tasks = await self._start_and_stop(
+            service, init_error=RuntimeError("HA unreachable")
+        )
+
+        assert isinstance(results[0], RuntimeError)
+        assert results[1] is None
+        assert service.state == ServiceState.ERROR
+        start_tasks.assert_not_called()
+        db.close.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_cancelled_startup_does_not_hang_stop(self, service: HABossService) -> None:
+        """start() cancelled mid-way: it cleans up, so a waiting stop() returns."""
+        gate = asyncio.Event()
+
+        async def slow_init() -> None:
+            await gate.wait()
+
+        db = MagicMock(init_db=AsyncMock(), close=AsyncMock())
+        db.validate_version = AsyncMock(return_value=(True, "current"))
+        with (
+            patch("ha_boss.service.main.Database", return_value=db),
+            patch.object(service, "_initialize_components", new=slow_init),
+            patch.object(service, "_start_background_tasks"),
+        ):
+            starter = asyncio.create_task(service.start())
+            for _ in range(3):
+                await asyncio.sleep(0)
+            stopper = asyncio.create_task(service.stop())
+            for _ in range(3):
+                await asyncio.sleep(0)
+            starter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await starter
+            await asyncio.wait_for(stopper, timeout=2)
+
+        assert service.state == ServiceState.ERROR
+        db.close.assert_awaited_once()
+
+
+class TestRunForever:
+    """run_forever() returns only once shutdown has finished cleaning up."""
+
+    @pytest.mark.asyncio
+    async def test_waits_for_cleanup_after_signal(self, service: HABossService) -> None:
+        """Regression: it returned as soon as stop() set the shutdown event (its first
+        step), so asyncio.run() cancelled the rest of the cleanup."""
+        import signal
+
+        async def fake_start() -> None:
+            service.state = ServiceState.RUNNING
+
+        release = asyncio.Event()
+
+        async def slow_monitor_stop() -> None:
+            await release.wait()
+
+        service.health_monitor = MagicMock(stop=AsyncMock(side_effect=slow_monitor_stop))
+        service.database = MagicMock(close=AsyncMock())
+        loop = asyncio.get_running_loop()
+        with (
+            patch.object(service, "start", new=fake_start),
+            patch.object(loop, "add_signal_handler") as add_handler,
+        ):
+            runner = asyncio.create_task(service.run_forever())
+            for _ in range(3):
+                await asyncio.sleep(0)
+            handlers = {c.args[0]: c.args[1] for c in add_handler.call_args_list}
+            handlers[signal.SIGTERM]()  # what the loop does on SIGTERM
+            for _ in range(10):
+                await asyncio.sleep(0)
+
+            assert not runner.done()  # still waiting for the health monitor to stop
+            service.database.close.assert_not_awaited()
+
+            release.set()
+            await asyncio.wait_for(runner, timeout=1)
+
+        service.database.close.assert_awaited_once()
+        assert service.state == ServiceState.STOPPED
+
+    @pytest.mark.asyncio
+    async def test_cleanup_runs_once(self, service: HABossService) -> None:
+        """Concurrent cleanups share one run; the second waits for the first."""
+        release = asyncio.Event()
+
+        async def slow_close() -> None:
+            await release.wait()
+
+        service.database = MagicMock(close=AsyncMock(side_effect=slow_close))
+        first = asyncio.create_task(service._cleanup())
+        second = asyncio.create_task(service._cleanup())
+        await asyncio.sleep(0)
+        assert not second.done()
+        release.set()
+        await asyncio.gather(first, second)
+
+        service.database.close.assert_awaited_once()
+
 
 class TestHABossServiceCallbacks:
     """Test service callback handlers."""
@@ -497,6 +717,47 @@ class TestHABossServiceCallbacks:
         await service._on_websocket_connected("2026.7.4")
 
         mock_health_monitor.begin_settling_period.assert_called_once_with(120)
+
+    @pytest.mark.asyncio
+    async def test_reconnect_opens_settling_window_with_self_test_off(
+        self, service: HABossService
+    ) -> None:
+        """reconnect_settle_seconds must not depend on self_test.enabled.
+
+        Regression: start() only wired on_connected when the deep self-test was
+        enabled (off by default), so with it off nothing quieted health reporting
+        after a Home Assistant restart. Builds the real WebSocketClient as start()
+        does and drives a reconnect through its auth handshake.
+        """
+        import json
+
+        from ha_boss.monitoring.websocket_client import WebSocketClient
+
+        assert not service.config.self_test.enabled
+        service.config.monitoring.reconnect_settle_seconds = 120
+        client = TestHABossServiceStart._client([])
+        with patch.object(WebSocketClient, "start", new=AsyncMock()):
+            await TestHABossServiceStart._start_with_mocked_components(
+                service, client, real_websocket=True
+            )
+        assert isinstance(service.websocket_client, WebSocketClient)
+        assert service.health_monitor is not None
+        service.health_monitor.begin_settling_period = MagicMock()
+
+        socket = AsyncMock()
+        socket.recv = AsyncMock(
+            side_effect=[
+                json.dumps({"type": "auth_required"}),
+                json.dumps({"type": "auth_ok", "ha_version": "2026.12.0"}),
+            ]
+        )
+        with patch("websockets.connect", new=AsyncMock(return_value=socket)):
+            await service.websocket_client.connect()
+
+        service.health_monitor.begin_settling_period.assert_called_once_with(120)
+        # The deep self-test part stays off
+        assert service.deep_selftest is None
+        assert not [t for t in service._tasks if t.get_name() == "deep_selftest_version_check"]
 
     @pytest.mark.asyncio
     async def test_on_health_issue_notifies_on_detection(self, service: HABossService) -> None:

@@ -88,6 +88,11 @@ class WebSocketClient:
         self._message_id = 0
         self._running = False
         self._reconnect_task: asyncio.Task[None] | None = None
+        self._listen_task: asyncio.Task[None] | None = None
+        # Reload-triggered discovery refresh, run beside the listen loop. Reloads
+        # arriving while it runs are coalesced into one follow-up refresh.
+        self._refresh_task: asyncio.Task[None] | None = None
+        self._pending_refresh_domains: set[str] = set()
         # Reconnect tracking for lost-connection notification
         self._reconnect_started_at: datetime | None = None
         self._reconnect_notified: bool = False
@@ -245,17 +250,17 @@ class WebSocketClient:
             if domain == "automation" and service == "reload":
                 if self.config.monitoring.auto_discovery.refresh_on_automation_reload:
                     logger.info("Automation reload detected, triggering discovery refresh")
-                    await self._refresh_discovery("automation")
+                    self._request_discovery_refresh("automation")
 
             elif domain == "scene" and service == "reload":
                 if self.config.monitoring.auto_discovery.refresh_on_scene_reload:
                     logger.info("Scene reload detected, triggering discovery refresh")
-                    await self._refresh_discovery("scene")
+                    self._request_discovery_refresh("scene")
 
             elif domain == "script" and service == "reload":
                 if self.config.monitoring.auto_discovery.refresh_on_script_reload:
                     logger.info("Script reload detected, triggering discovery refresh")
-                    await self._refresh_discovery("script")
+                    self._request_discovery_refresh("script")
 
         # Dispatch to optional action-verification callback (additive — runs after
         # existing reload and tracking logic above, never replaces them).
@@ -264,6 +269,29 @@ class WebSocketClient:
                 await self.on_service_call(data)
             except Exception as e:
                 logger.error(f"Error in on_service_call callback: {e}", exc_info=True)
+
+    def _request_discovery_refresh(self, domain: str) -> None:
+        """Queue a reload-triggered discovery refresh without blocking the listen loop.
+
+        A refresh makes several REST calls (seconds); run inline it would stall
+        state_changed processing. Reloads arriving while one runs, or before it
+        starts, are coalesced: at most one follow-up refresh covers them all.
+
+        Args:
+            domain: Reloaded domain (automation/scene/script)
+        """
+        self._pending_refresh_domains.add(domain)
+        if self._refresh_task is None or self._refresh_task.done():
+            self._refresh_task = asyncio.create_task(
+                self._run_pending_refreshes(), name="discovery_reload_refresh"
+            )
+
+    async def _run_pending_refreshes(self) -> None:
+        """Refresh until no reload is pending (one refresh per batch of reloads)."""
+        while self._pending_refresh_domains:
+            domains = "+".join(sorted(self._pending_refresh_domains))
+            self._pending_refresh_domains.clear()
+            await self._refresh_discovery(domains)
 
     async def _refresh_discovery(self, domain: str) -> None:
         """Run a reload-triggered discovery refresh, containing its failure to a log line.
@@ -422,7 +450,7 @@ class WebSocketClient:
                 logger.info("Reconnection successful")
                 self._reconnect_started_at = None
                 self._reconnect_notified = False
-                asyncio.create_task(self._listen_loop())
+                self._listen_task = asyncio.create_task(self._listen_loop())
                 return
 
             except Exception as e:
@@ -450,25 +478,49 @@ class WebSocketClient:
         await self._resubscribe()
 
         # Start listening loop
-        asyncio.create_task(self._listen_loop())
+        self._listen_task = asyncio.create_task(self._listen_loop())
         logger.info("WebSocket client started")
 
     async def stop(self) -> None:
-        """Stop WebSocket client and close connection."""
+        """Stop WebSocket client and close connection.
+
+        Cancels (and awaits) the reconnect loop, the listen loop (including any
+        event handler it is running) and a reload-triggered discovery refresh, so
+        nothing reaches a callback after stop().
+        """
         self._running = False
 
-        if self._reconnect_task and not self._reconnect_task.done():
-            self._reconnect_task.cancel()
-            try:
-                await self._reconnect_task
-            except asyncio.CancelledError:
-                pass
+        await self._cancel(self._reconnect_task)
+        # The listen loop first, so no new event or reload request arrives, then
+        # the reload-triggered refresh it may have started.
+        await self._cancel(self._listen_task)
+        self._listen_task = None
+        self._pending_refresh_domains.clear()
+        await self._cancel(self._refresh_task)
+        self._refresh_task = None
 
         if self._ws:
             await self._ws.close()
             self._ws = None
 
         logger.info("WebSocket client stopped")
+
+    @staticmethod
+    async def _cancel(task: asyncio.Task[None] | None) -> None:
+        """Cancel a task and wait for it to end (no-op if done, or if it is the caller).
+
+        The task's own CancelledError is swallowed; one aimed at the caller (the
+        caller is itself being cancelled while it waits) propagates.
+        """
+        current = asyncio.current_task()
+        if task is None or task.done() or task is current:
+            return
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            if current is not None and current.cancelling():
+                raise
 
     async def ping(self) -> bool:
         """Send ping to check connection health.

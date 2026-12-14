@@ -59,6 +59,10 @@ _DISCOVERY_FAILURE_NOTIFY_SECONDS = 180.0
 _DISCOVERY_FAILURE_CONTEXT_NAME = "entity_discovery"
 
 
+class _StartupAbortedError(Exception):
+    """stop() was called while start() was still running."""
+
+
 class ServiceState:
     """Service lifecycle states."""
 
@@ -75,6 +79,9 @@ class HABossService:
     Wires up the components that monitor the configured Home Assistant: WebSocket
     events feed the state tracker, the health monitor detects issues, and the
     notification escalator alerts on them.
+
+    An instance is single-use: start() once, stop() once. Its shutdown state is not
+    reset, so create a new instance to run again.
     """
 
     def __init__(self, config: Config) -> None:
@@ -107,6 +114,9 @@ class HABossService:
         # Background tasks
         self._tasks: list[asyncio.Task[None]] = []
         self._shutdown_event = asyncio.Event()
+        # _cleanup() runs once; this is set when it has finished
+        self._cleanup_started = False
+        self._cleanup_done = asyncio.Event()
 
         self.start_time: datetime | None = None
 
@@ -304,7 +314,9 @@ class HABossService:
                 else None
             ),
             on_connect_lost=self._on_connect_lost,
-            on_connected=self._on_websocket_connected if self.deep_selftest else None,
+            # Always wired: every (re)connect opens the health monitor's settling
+            # window; the handler runs the deep self-test part only when it exists.
+            on_connected=self._on_websocket_connected,
         )
         if self.deep_selftest is not None:
             self.deep_selftest.websocket_client = self.websocket_client
@@ -351,9 +363,14 @@ class HABossService:
                 logger.error(f"Database schema version error: {message}")
                 raise DatabaseError(message)
             logger.info(f"✓ Database initialized ({message})")
+            if self._shutdown_event.is_set():
+                raise _StartupAbortedError
 
             # 2. Connect to Home Assistant and initialize components
             await self._initialize_components()
+            # No await from here to RUNNING, so a stop() can't slip in after this check
+            if self._shutdown_event.is_set():
+                raise _StartupAbortedError
 
             # 3. Start background tasks
             logger.info("Starting background tasks...")
@@ -367,6 +384,20 @@ class HABossService:
             self.state = ServiceState.RUNNING
             logger.info("✅ HA Boss service started successfully")
             logger.info(f"Mode: {self.config.mode}")
+
+        except _StartupAbortedError:
+            logger.info("Shutdown requested during startup; stopping")
+            self.state = ServiceState.STOPPING
+            await self._cleanup()
+            self.state = ServiceState.STOPPED
+
+        except asyncio.CancelledError:
+            # Not an Exception: without this a stop() waiting on _cleanup_done hangs.
+            # A second cancellation interrupts only this await; the shielded cleanup
+            # still runs to the end and sets _cleanup_done.
+            self.state = ServiceState.ERROR
+            await asyncio.shield(self._cleanup())
+            raise
 
         except Exception as e:
             self.state = ServiceState.ERROR
@@ -626,6 +657,12 @@ class HABossService:
             # then built from a fresh snapshot, filtered by the new monitored set.
             return
 
+        # Known gap (no behaviour change intended): a reload-triggered refresh runs
+        # beside the WebSocket listen loop, so a state_changed event for a newly
+        # monitored entity that arrives between the refresh's get_states() and this
+        # reconcile is dropped (not monitored yet), and the older snapshot state below
+        # is cached instead. The window is milliseconds; the next state change or the
+        # periodic REST snapshot validation corrects it.
         evicted = await state_tracker.refresh_monitored_set(states)
         health_monitor = self.health_monitor
         if not (evicted and health_monitor):
@@ -1013,8 +1050,21 @@ class HABossService:
                 )
 
     async def stop(self) -> None:
-        """Gracefully stop the HA Boss service."""
-        if self.state not in (ServiceState.RUNNING, ServiceState.STARTING):
+        """Gracefully stop the HA Boss service.
+
+        During startup this only asks start() to abort at its next step and waits for
+        the cleanup it then runs: stopping components while start() is still creating
+        and wiring them would race it (tasks spawned after cleanup, RUNNING after
+        STOPPED).
+        """
+        if self.state == ServiceState.STARTING:
+            logger.info("Stopping HA Boss service (startup in progress)...")
+            self._shutdown_event.set()
+            await self._cleanup_done.wait()
+            logger.info("HA Boss service stopped")
+            return
+
+        if self.state != ServiceState.RUNNING:
             logger.warning(f"Service not running (state: {self.state})")
             return
 
@@ -1024,46 +1074,60 @@ class HABossService:
         # Signal shutdown
         self._shutdown_event.set()
 
-        # Cancel all background tasks
-        for task in self._tasks:
-            task.cancel()
-
-        # Wait for tasks to complete
-        if self._tasks:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
-            self._tasks.clear()
-
-        # Cleanup components
+        # Stop background tasks and components, producers first
         await self._cleanup()
 
         self.state = ServiceState.STOPPED
         logger.info("HA Boss service stopped")
 
     async def _cleanup(self) -> None:
-        """Clean up all components."""
-        if self.health_monitor:
-            try:
-                await self.health_monitor.stop()
-            except Exception as e:
-                logger.error(f"Error stopping health monitor: {e}")
+        """Stop background tasks and components, once.
 
-        if self.entity_discovery:
-            try:
-                await self.entity_discovery.stop_periodic_refresh()
-            except Exception as e:
-                logger.error(f"Error stopping entity discovery: {e}")
+        A second (or concurrent) call waits for the first to finish instead of
+        stopping everything again.
+        """
+        if self._cleanup_started:
+            await self._cleanup_done.wait()
+            return
+        self._cleanup_started = True
+        try:
+            await self._stop_components()
+        finally:
+            self._cleanup_done.set()
 
+    async def _stop_components(self) -> None:
+        """Stop background tasks and components, producers before consumers.
+
+        Order: the WebSocket client (event stream, reconnects, reload-triggered
+        discovery refreshes), background tasks (periodic loops, the startup
+        discovery retry) and the periodic discovery refresh, the action verifier,
+        then the health monitor, and last the HA client and database everything
+        above uses. Stopping a consumer first let a discovery refresh or event that
+        finished during shutdown call into a stopped health monitor or a closed
+        client. Each cancellation is awaited; errors are logged, not raised.
+        """
         if self.websocket_client:
             try:
                 await self.websocket_client.stop()
             except Exception as e:
                 logger.error(f"Error stopping WebSocket: {e}")
 
-        if self.ha_client:
+        tasks, self._tasks = self._tasks, []
+        for task in tasks:
+            task.cancel()
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for task, result in zip(tasks, results, strict=True):
+            if isinstance(result, Exception):
+                logger.error(
+                    f"Background task {task.get_name()} failed during shutdown: {result}",
+                    exc_info=result,
+                )
+
+        if self.entity_discovery:
             try:
-                await self.ha_client.close()
+                await self.entity_discovery.stop_periodic_refresh()
             except Exception as e:
-                logger.error(f"Error closing HA client: {e}")
+                logger.error(f"Error stopping entity discovery: {e}")
 
         # Cancel any pending action verification tasks
         if self.action_verifier:
@@ -1072,6 +1136,18 @@ class HABossService:
             except Exception as e:
                 logger.error(f"Error shutting down action verifier: {e}")
             self.action_verifier = None
+
+        if self.health_monitor:
+            try:
+                await self.health_monitor.stop()
+            except Exception as e:
+                logger.error(f"Error stopping health monitor: {e}")
+
+        if self.ha_client:
+            try:
+                await self.ha_client.close()
+            except Exception as e:
+                logger.error(f"Error closing HA client: {e}")
 
         if self.database:
             try:
@@ -1088,9 +1164,13 @@ class HABossService:
         # Set up signal handlers
         loop = asyncio.get_running_loop()
 
+        stop_tasks: set[asyncio.Task[None]] = set()  # keep a reference until done
+
         def signal_handler(sig: signal.Signals) -> None:
             logger.info(f"Received signal {sig.name}, initiating shutdown...")
-            asyncio.create_task(self.stop())
+            task = asyncio.create_task(self.stop())
+            stop_tasks.add(task)
+            task.add_done_callback(stop_tasks.discard)
 
         # Register signal handlers
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -1101,6 +1181,12 @@ class HABossService:
 
         # Wait for shutdown signal
         await self._shutdown_event.wait()
+        # stop() sets the event before it cleans up. Returning now would let
+        # asyncio.run() cancel the unfinished cleanup (health monitor, HA client and
+        # database never closed), so wait for it.
+        await self._cleanup_done.wait()
+        # Let the signal's stop() task finish (it logs the final line) before returning.
+        await asyncio.gather(*stop_tasks, return_exceptions=True)
 
         logger.info("Service run completed")
 

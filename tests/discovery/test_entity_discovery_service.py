@@ -6,6 +6,7 @@ triggers/conditions/actions/sequence), and the junction tables must actually get
 rows when automations/scripts reference entities.
 """
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -554,3 +555,29 @@ async def test_entity_dropped_from_scene_leaves_monitored_set(tmp_path, config, 
         assert "light.tv_backlight" in service.get_monitored_entities()
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_stop_periodic_refresh_propagates_its_own_cancellation(config, ha_client) -> None:
+    """stop_periodic_refresh() swallows the loop's CancelledError, not its caller's."""
+    service = EntityDiscoveryService(ha_client, MagicMock(), config)
+    release = asyncio.Event()
+
+    async def slow_to_die() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await release.wait()
+            raise
+
+    service._periodic_task = asyncio.create_task(slow_to_die())
+    await asyncio.sleep(0)
+
+    stopper = asyncio.create_task(service.stop_periodic_refresh())
+    await asyncio.sleep(0)
+    stopper.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(stopper, return_exceptions=True)
+
+    assert stopper.cancelled()

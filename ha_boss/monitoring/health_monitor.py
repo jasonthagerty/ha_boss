@@ -2,6 +2,7 @@
 
 import asyncio
 import fnmatch
+import itertools
 import logging
 from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime, timedelta
@@ -62,6 +63,17 @@ class HealthMonitor:
         # Track previously reported issues to avoid duplicate notifications
         self._reported_issues: set[str] = set()  # entity_id
 
+        # Entities whose issue is being reported right now (the alert is still
+        # being sent); see _handle_detected_issue.
+        self._reporting: set[str] = set()  # entity_id
+
+        # Identity of each tracked unhealthy episode: assigned when the entity starts
+        # being tracked, dropped when it recovers or is forgotten. Unlike the
+        # first_detected timestamp (which the settling window and an issue-type change
+        # restart for grace purposes) it changes only when a new episode begins.
+        self._episodes: dict[str, int] = {}  # entity_id -> episode id
+        self._episode_ids = itertools.count(1)
+
         # Settling window: while set, issues are tracked but never reported.
         # After a reconnect the cached view of the world is stale and Home
         # Assistant is still repopulating entities, so anything "unavailable"
@@ -96,7 +108,10 @@ class HealthMonitor:
             try:
                 await self._monitor_task
             except asyncio.CancelledError:
-                pass
+                # Swallow the monitor task's cancellation, not one aimed at the caller
+                current = asyncio.current_task()
+                if current is not None and current.cancelling():
+                    raise
         logger.info("Health monitor stopped")
 
     async def _monitor_loop(self) -> None:
@@ -144,6 +159,7 @@ class HealthMonitor:
         reported = entity_ids & self._reported_issues
         for entity_id in entity_ids:
             self._issue_tracker.pop(entity_id, None)
+            self._episodes.pop(entity_id, None)
         self._reported_issues -= entity_ids
         return reported
 
@@ -257,6 +273,11 @@ class HealthMonitor:
         entity_id = entity_state.entity_id
         now = datetime.now(UTC)
 
+        episode = self._episodes.get(entity_id)
+        if entity_id not in self._issue_tracker or episode is None:
+            # A new unhealthy episode (or one tracked without an id yet)
+            episode = self._episodes[entity_id] = next(self._episode_ids)
+
         # Inside the settling window, keep tracking but restart the grace clock:
         # an entity must be continuously unhealthy for a full grace period after
         # things settle before it is worth waking someone up about.
@@ -290,22 +311,42 @@ class HealthMonitor:
                 # Still in grace period, don't report yet
                 return
 
-            # Grace period elapsed - report if not already reported
-            if entity_id not in self._reported_issues:
-                await self._report_issue(entity_state, issue_type, first_detected)
-                # Invariant: an entity is in _reported_issues only while its reported
-                # episode is still tracked and the entity still monitored. _report_issue
-                # awaits, and a discovery refresh may evict the entity meanwhile
-                # (forget_entities drops the episode; the service dismisses the alert
-                # after sending, see HABossService._on_health_issue) and maybe re-add it
-                # as a new episode (different first_detected). So re-check both here.
-                tracked = self._issue_tracker.get(entity_id)
-                if (
-                    tracked is not None
-                    and tracked[1] == first_detected
-                    and await self.state_tracker.is_entity_monitored(entity_id)
-                ):
-                    self._reported_issues.add(entity_id)
+            # Grace period elapsed - report if not already reported (or being reported:
+            # another check of the entity while its alert is still going out)
+            if entity_id not in self._reported_issues and entity_id not in self._reporting:
+                # The entity stays in _reporting until the bookkeeping below is done,
+                # so a recovery handled during any of these awaits is left to it.
+                self._reporting.add(entity_id)
+                try:
+                    await self._report_issue(entity_state, issue_type, first_detected)
+                    # Invariant: an entity is in _reported_issues only while its
+                    # reported episode is still tracked and the entity still monitored.
+                    # _report_issue awaits (the alert is being sent), and meanwhile:
+                    # - a discovery refresh may evict the entity (forget_entities drops
+                    #   the episode; the service dismisses the alert after sending, see
+                    #   HABossService._on_health_issue) and maybe re-add it;
+                    # - the entity may recover. _handle_recovery then ends the episode
+                    #   but reports no recovery, since the issue isn't marked reported
+                    #   yet; a dismissal then would also precede the alert it is meant
+                    #   to clear.
+                    # So re-check both here, once the alert exists. The episode is read
+                    # after the last await so nothing can end it unseen.
+                    if not await self.state_tracker.is_entity_monitored(entity_id):
+                        return
+                    if (
+                        entity_id in self._issue_tracker
+                        and self._episodes.get(entity_id) == episode
+                    ):
+                        self._reported_issues.add(entity_id)
+                    else:
+                        # The reported episode ended while its alert was sent
+                        # (recovered, possibly unhealthy again as a new episode with
+                        # its own grace period, or evicted and re-added): report the
+                        # recovery now so the alert is cleared.
+                        current = await self.state_tracker.get_state(entity_id)
+                        await self._report_recovery(current or entity_state, issue_type)
+                finally:
+                    self._reporting.discard(entity_id)
 
         else:
             # New issue detected - start tracking
@@ -325,11 +366,16 @@ class HealthMonitor:
 
             # Remove from tracking
             del self._issue_tracker[entity_id]
+            self._episodes.pop(entity_id, None)
 
             # If issue was reported, report recovery
             if entity_id in self._reported_issues:
                 await self._report_recovery(entity_state, tracked_type)
-                self._reported_issues.remove(entity_id)
+                # discard: forget_entities may have dropped it during the await
+                self._reported_issues.discard(entity_id)
+            elif entity_id in self._reporting:
+                # Its alert is still being sent; the reporter clears it once sent
+                logger.debug(f"Entity {entity_id} recovered while its alert was being sent")
             else:
                 # Issue resolved during grace period - no action needed
                 logger.debug(
@@ -368,8 +414,12 @@ class HealthMonitor:
             integration_url=self._integration_url(entity_id),
         )
 
-        # Persist to database
-        await self._persist_health_event(issue)
+        # Persist to database. Best effort: _persist_health_event logs a failure, and
+        # the alert must go out regardless.
+        try:
+            await self._persist_health_event(issue)
+        except DatabaseError:
+            pass
 
         # Call callback if registered
         if self.on_issue_detected:
@@ -401,8 +451,12 @@ class HealthMonitor:
             },
         )
 
-        # Persist to database
-        await self._persist_health_event(issue)
+        # Persist to database. Best effort: _persist_health_event logs a failure, and
+        # the alert must be cleared regardless.
+        try:
+            await self._persist_health_event(issue)
+        except DatabaseError:
+            pass
 
         # Tell the service, so it can clear the alert it raised for this entity.
         # Without this the recovery is only ever written to the database and the
