@@ -212,6 +212,48 @@ def test_load_config_file_not_found():
         load_config("/nonexistent/config.yaml")
 
 
+def _minimal_config(path: Path, mode: str) -> Path:
+    path.write_text(yaml.dump({"home_assistant": {"url": "http://h", "token": "t"}, "mode": mode}))
+    return path
+
+
+def test_load_config_uses_config_path_env(tmp_path, monkeypatch):
+    """With no explicit path, CONFIG_PATH wins over the search paths."""
+    monkeypatch.chdir(tmp_path)
+    _minimal_config(tmp_path / "config.yaml", "production")  # what the search would find
+    env_file = _minimal_config(tmp_path / "elsewhere.yaml", "testing")
+    monkeypatch.setenv("CONFIG_PATH", str(env_file))
+
+    assert load_config().mode == "testing"
+
+
+def test_load_config_explicit_path_beats_config_path_env(tmp_path, monkeypatch):
+    """An explicit path (CLI --config) wins over CONFIG_PATH."""
+    explicit = _minimal_config(tmp_path / "explicit.yaml", "dry_run")
+    monkeypatch.setenv("CONFIG_PATH", str(_minimal_config(tmp_path / "env.yaml", "testing")))
+
+    assert load_config(explicit).mode == "dry_run"
+
+
+def test_load_config_config_path_env_missing_file(tmp_path, monkeypatch):
+    """A CONFIG_PATH naming a missing file is an error, not a fallback to the search paths."""
+    monkeypatch.chdir(tmp_path)
+    _minimal_config(tmp_path / "config.yaml", "production")
+    monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "missing.yaml"))
+
+    with pytest.raises(ConfigurationError, match="CONFIG_PATH points to a missing file"):
+        load_config()
+
+
+def test_load_config_empty_config_path_env_uses_search_paths(tmp_path, monkeypatch):
+    """An empty CONFIG_PATH counts as unset."""
+    monkeypatch.chdir(tmp_path)
+    _minimal_config(tmp_path / "config.yaml", "testing")
+    monkeypatch.setenv("CONFIG_PATH", "")
+
+    assert load_config().mode == "testing"
+
+
 def test_load_config_invalid_yaml(tmp_path):
     """Test error with invalid YAML."""
     config_file = tmp_path / "config.yaml"

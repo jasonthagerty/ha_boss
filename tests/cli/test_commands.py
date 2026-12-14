@@ -186,6 +186,19 @@ class TestConfigValidateCommand:
         assert result.exit_code == 1
         assert "Invalid config" in result.stdout or "error" in result.stdout.lower()
 
+    @patch("ha_boss.cli.commands._check_ha_connection")
+    def test_validate_config_reads_config_path_env(self, mock_check, tmp_path, monkeypatch):
+        """Without --config, the CLI loads the file named by CONFIG_PATH."""
+        monkeypatch.chdir(tmp_path)  # no config.yaml on the search paths
+        config_file = tmp_path / "custom.yaml"
+        config_file.write_text("home_assistant:\n  url: http://h:8123\n  token: t\nmode: testing\n")
+
+        result = runner.invoke(app, ["config", "validate"], env={"CONFIG_PATH": str(config_file)})
+
+        assert result.exit_code == 0, result.stdout
+        assert "testing" in result.stdout
+        assert f"Loaded from: {config_file}" in result.stdout.replace("\n", "")
+
 
 class TestDbCleanupCommand:
     """Tests for db cleanup command."""

@@ -60,21 +60,24 @@ docker-compose up -d
 
 ### config.yaml Location
 
-HA Boss searches for `config.yaml` in these locations (in order):
+HA Boss picks the config file in this order of precedence:
 
-1. `./config.yaml` (current directory)
-2. `./config/config.yaml` (config subdirectory)
-3. `/config/config.yaml` (Docker volume mount)
-
-You can also specify a custom path:
+1. `--config /path/to/config.yaml` on the command line
+2. The `CONFIG_PATH` environment variable (the file must exist: a `CONFIG_PATH` naming a missing file is an error, not a fallback to the search paths)
+3. The first of these that exists:
+   1. `./config.yaml` (current directory)
+   2. `./config/config.yaml` (config subdirectory)
+   3. `/config/config.yaml` (Docker volume mount)
 
 ```bash
 # Via environment variable
 export CONFIG_PATH=/path/to/config.yaml
 
-# Via command line
+# Via command line (wins over CONFIG_PATH)
 haboss start --config /path/to/config.yaml
 ```
+
+The Docker image sets the working directory to `/app`, and `docker-compose.yml` sets `CONFIG_PATH=/app/config/config.yaml`, the same file the search paths find there (`./config/config.yaml`).
 
 ### Environment File Location
 

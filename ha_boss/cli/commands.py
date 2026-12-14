@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -467,7 +468,8 @@ def validate_config(
         config = load_config(config_path)
 
         console.print("[green]✓[/green] Configuration file valid")
-        console.print(f"[dim]  Loaded from: {config_path or 'default locations'}[/dim]")
+        loaded_from = config_path or os.environ.get("CONFIG_PATH") or "default locations"
+        console.print(f"[dim]  Loaded from: {loaded_from}[/dim]")
 
         # Show configuration summary
         table = Table(title="\nConfiguration Summary", show_header=False)

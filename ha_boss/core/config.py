@@ -693,7 +693,9 @@ def load_config(config_path: Path | str | None = None) -> Config:
     """Load configuration from YAML file and environment variables.
 
     Args:
-        config_path: Path to config.yaml file. If None, uses default locations:
+        config_path: Path to config.yaml file. If None, uses the ``CONFIG_PATH``
+                    environment variable when it is set (the file must exist),
+                    otherwise the first of these that exists:
                     - ./config.yaml
                     - ./config/config.yaml
                     - /config/config.yaml
@@ -704,7 +706,11 @@ def load_config(config_path: Path | str | None = None) -> Config:
     Raises:
         ConfigurationError: If configuration is invalid or cannot be loaded
     """
-    # Find config file
+    # Find config file: explicit path > CONFIG_PATH > search paths
+    if config_path is None and (env_path := os.environ.get("CONFIG_PATH")):
+        config_path = Path(env_path)
+        if not config_path.exists():
+            raise ConfigurationError(f"CONFIG_PATH points to a missing file: {config_path}")
     if config_path is None:
         search_paths = [
             Path("config.yaml"),
