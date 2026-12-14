@@ -645,6 +645,12 @@ class HABossService:
             # then built from a fresh snapshot, filtered by the new monitored set.
             return
 
+        # Known gap (no behaviour change intended): a reload-triggered refresh runs
+        # beside the WebSocket listen loop, so a state_changed event for a newly
+        # monitored entity that arrives between the refresh's get_states() and this
+        # reconcile is dropped (not monitored yet), and the older snapshot state below
+        # is cached instead. The window is milliseconds; the next state change or the
+        # periodic REST snapshot validation corrects it.
         evicted = await state_tracker.refresh_monitored_set(states)
         health_monitor = self.health_monitor
         if not (evicted and health_monitor):
