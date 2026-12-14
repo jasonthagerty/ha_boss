@@ -427,6 +427,73 @@ class TestHABossServiceStop:
 
         assert service.state == ServiceState.STOPPED
 
+    @pytest.mark.asyncio
+    async def test_stop_stops_producers_before_consumers(self, service: HABossService) -> None:
+        """Nothing that feeds the health monitor may still run once it is stopped.
+
+        Regression: the health monitor was stopped first, then the periodic discovery
+        refresh and the WebSocket client (with any reload-triggered refresh in flight),
+        so a refresh finishing during shutdown reconciled into a stopped monitor.
+        """
+        order: list[str] = []
+
+        def recorder(name: str) -> AsyncMock:
+            return AsyncMock(side_effect=lambda *_a, **_k: order.append(name))
+
+        service.state = ServiceState.RUNNING
+        service.websocket_client = MagicMock(stop=recorder("websocket"))
+        service.entity_discovery = MagicMock(stop_periodic_refresh=recorder("periodic_discovery"))
+        service.action_verifier = MagicMock(shutdown=recorder("action_verifier"))
+        service.health_monitor = MagicMock(stop=recorder("health_monitor"))
+        service.ha_client = MagicMock(close=recorder("ha_client"))
+        service.database = MagicMock(close=recorder("database"))
+
+        async def background() -> None:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                order.append("background_task")
+
+        service._spawn(background(), "initial_discovery_retry")
+        await asyncio.sleep(0)
+
+        await service.stop()
+
+        assert order == [
+            "websocket",
+            "background_task",
+            "periodic_discovery",
+            "action_verifier",
+            "health_monitor",
+            "ha_client",
+            "database",
+        ]
+        assert service._tasks == []
+        assert service.state == ServiceState.STOPPED
+
+    @pytest.mark.asyncio
+    async def test_stop_logs_background_task_failure(
+        self, service: HABossService, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A task that fails while being cancelled is logged; stop() still completes."""
+        service.state = ServiceState.RUNNING
+        service.health_monitor = MagicMock(stop=AsyncMock())
+
+        async def fails_on_cancel() -> None:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                raise RuntimeError("boom") from None
+
+        service._spawn(fails_on_cancel(), "periodic_heartbeat")
+        await asyncio.sleep(0)
+
+        await service.stop()
+
+        assert service.state == ServiceState.STOPPED
+        service.health_monitor.stop.assert_awaited_once()
+        assert "Background task periodic_heartbeat failed during shutdown: boom" in caplog.text
+
 
 class TestHABossServiceCallbacks:
     """Test service callback handlers."""

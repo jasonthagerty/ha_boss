@@ -694,3 +694,40 @@ async def test_reload_refresh_failure_logged_as_error(mock_config, caplog):
     await client._handle_service_call({"domain": "script", "service": "reload"})
 
     assert "Discovery refresh failed after script reload: boom" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_stop_cancels_listen_loop_and_in_flight_handler(mock_config):
+    """stop() ends the listen loop, including a handler still running for an event.
+
+    Regression: the listen task was untracked, so an event (or a reload-triggered
+    discovery refresh) still being handled at shutdown carried on into components
+    the service had already stopped.
+    """
+    entered = asyncio.Event()
+    cancelled: list[bool] = []
+
+    async def slow_handler(_data: dict[str, Any]) -> None:
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
+
+    client = WebSocketClient(mock_config, on_state_changed=slow_handler)
+    event = {"type": "event", "event": {"event_type": "state_changed", "data": {}}}
+    client._ws = _FakeSocket(messages=[json.dumps(event)])
+
+    with (
+        patch.object(client, "connect", new=AsyncMock()),
+        patch.object(client, "_resubscribe", new=AsyncMock()),
+        patch.object(client, "_reconnect", new=AsyncMock()) as mock_reconnect,
+    ):
+        await client.start()
+        await asyncio.wait_for(entered.wait(), timeout=1)
+
+        await client.stop()
+
+    assert cancelled == [True]
+    mock_reconnect.assert_not_awaited()

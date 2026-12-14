@@ -88,6 +88,7 @@ class WebSocketClient:
         self._message_id = 0
         self._running = False
         self._reconnect_task: asyncio.Task[None] | None = None
+        self._listen_task: asyncio.Task[None] | None = None
         # Reconnect tracking for lost-connection notification
         self._reconnect_started_at: datetime | None = None
         self._reconnect_notified: bool = False
@@ -422,7 +423,7 @@ class WebSocketClient:
                 logger.info("Reconnection successful")
                 self._reconnect_started_at = None
                 self._reconnect_notified = False
-                asyncio.create_task(self._listen_loop())
+                self._listen_task = asyncio.create_task(self._listen_loop())
                 return
 
             except Exception as e:
@@ -450,17 +451,33 @@ class WebSocketClient:
         await self._resubscribe()
 
         # Start listening loop
-        asyncio.create_task(self._listen_loop())
+        self._listen_task = asyncio.create_task(self._listen_loop())
         logger.info("WebSocket client started")
 
     async def stop(self) -> None:
-        """Stop WebSocket client and close connection."""
+        """Stop WebSocket client and close connection.
+
+        Cancels (and awaits) the reconnect loop and the listen loop, including any
+        event handler it is running, so no event reaches a callback after stop().
+        """
         self._running = False
 
         if self._reconnect_task and not self._reconnect_task.done():
             self._reconnect_task.cancel()
             try:
                 await self._reconnect_task
+            except asyncio.CancelledError:
+                pass
+
+        listen_task, self._listen_task = self._listen_task, None
+        if (
+            listen_task is not None
+            and not listen_task.done()
+            and listen_task is not asyncio.current_task()
+        ):
+            listen_task.cancel()
+            try:
+                await listen_task
             except asyncio.CancelledError:
                 pass
 

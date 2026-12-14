@@ -1026,46 +1026,45 @@ class HABossService:
         # Signal shutdown
         self._shutdown_event.set()
 
-        # Cancel all background tasks
-        for task in self._tasks:
-            task.cancel()
-
-        # Wait for tasks to complete
-        if self._tasks:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
-            self._tasks.clear()
-
-        # Cleanup components
+        # Stop background tasks and components, producers first
         await self._cleanup()
 
         self.state = ServiceState.STOPPED
         logger.info("HA Boss service stopped")
 
     async def _cleanup(self) -> None:
-        """Clean up all components."""
-        if self.health_monitor:
-            try:
-                await self.health_monitor.stop()
-            except Exception as e:
-                logger.error(f"Error stopping health monitor: {e}")
+        """Stop background tasks and components, producers before consumers.
 
-        if self.entity_discovery:
-            try:
-                await self.entity_discovery.stop_periodic_refresh()
-            except Exception as e:
-                logger.error(f"Error stopping entity discovery: {e}")
-
+        Order: the WebSocket client (event stream, reconnects, reload-triggered
+        discovery refreshes), background tasks (periodic loops, the startup
+        discovery retry) and the periodic discovery refresh, the action verifier,
+        then the health monitor, and last the HA client and database everything
+        above uses. Stopping a consumer first let a discovery refresh or event that
+        finished during shutdown call into a stopped health monitor or a closed
+        client. Each cancellation is awaited; errors are logged, not raised.
+        """
         if self.websocket_client:
             try:
                 await self.websocket_client.stop()
             except Exception as e:
                 logger.error(f"Error stopping WebSocket: {e}")
 
-        if self.ha_client:
+        tasks, self._tasks = self._tasks, []
+        for task in tasks:
+            task.cancel()
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for task, result in zip(tasks, results, strict=True):
+            if isinstance(result, Exception):
+                logger.error(
+                    f"Background task {task.get_name()} failed during shutdown: {result}",
+                    exc_info=result,
+                )
+
+        if self.entity_discovery:
             try:
-                await self.ha_client.close()
+                await self.entity_discovery.stop_periodic_refresh()
             except Exception as e:
-                logger.error(f"Error closing HA client: {e}")
+                logger.error(f"Error stopping entity discovery: {e}")
 
         # Cancel any pending action verification tasks
         if self.action_verifier:
@@ -1074,6 +1073,18 @@ class HABossService:
             except Exception as e:
                 logger.error(f"Error shutting down action verifier: {e}")
             self.action_verifier = None
+
+        if self.health_monitor:
+            try:
+                await self.health_monitor.stop()
+            except Exception as e:
+                logger.error(f"Error stopping health monitor: {e}")
+
+        if self.ha_client:
+            try:
+                await self.ha_client.close()
+            except Exception as e:
+                logger.error(f"Error closing HA client: {e}")
 
         if self.database:
             try:
