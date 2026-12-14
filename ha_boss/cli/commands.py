@@ -185,8 +185,9 @@ self_test:
   result_entity_id: "input_text.ha_boss_selftest_result"
   version_poll_interval_seconds: 3600
 
-# production = real notifications; dry_run = log only
-mode: production
+# production = real notifications (the default); dry_run = log only.
+# Left unset so the MODE environment variable can choose it; setting it here overrides MODE.
+# mode: production
 
 logging:
   level: INFO

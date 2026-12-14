@@ -6,7 +6,7 @@ import pytest
 from typer.testing import CliRunner
 
 from ha_boss.cli.commands import app
-from ha_boss.core.config import Config, HomeAssistantConfig
+from ha_boss.core.config import Config, HomeAssistantConfig, load_config
 
 runner = CliRunner()
 
@@ -53,6 +53,25 @@ class TestInitCommand:
         assert (temp_dirs["config"] / "config.yaml").exists()
         assert (temp_dirs["config"] / ".env").exists()
         assert "Initialization complete" in result.stdout
+
+    def test_init_config_mode_settable_by_env(self, temp_dirs, monkeypatch):
+        """The config.yaml written by init leaves mode unset, so MODE takes effect."""
+        runner.invoke(
+            app,
+            [
+                "init",
+                "--config-dir",
+                str(temp_dirs["config"]),
+                "--data-dir",
+                str(temp_dirs["data"]),
+            ],
+        )
+        monkeypatch.chdir(temp_dirs["tmp"])
+        monkeypatch.setenv("HA_URL", "http://h:8123")
+        monkeypatch.setenv("HA_TOKEN", "t")
+        monkeypatch.setenv("MODE", "dry_run")
+
+        assert load_config(temp_dirs["config"] / "config.yaml").mode == "dry_run"
 
     def test_init_force_overwrites(self, temp_dirs):
         """Test that init --force overwrites existing files."""

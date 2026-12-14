@@ -728,6 +728,16 @@ def test_mode_env_var(tmp_path, clean_env):
     assert load_config(config_file).mode == "dry_run"
 
 
+def test_config_yaml_mode_wins_over_mode_env_var(tmp_path, clean_env):
+    """A mode set in config.yaml beats MODE (env vars only fill unset keys)."""
+    clean_env.setenv("MODE", "dry_run")
+    config_file = _write_config(
+        tmp_path, {"home_assistant": {"url": "http://h", "token": "t"}, "mode": "production"}
+    )
+
+    assert load_config(config_file).mode == "production"
+
+
 SIBLING_KEYS = {
     "monitoring": {"exclude": []},
     "notifications": {"mobile_push_services": []},

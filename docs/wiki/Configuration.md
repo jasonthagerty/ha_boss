@@ -579,7 +579,7 @@ If environment variable is not set, the placeholder is kept and validation will 
 
 ## Operational Modes
 
-HA Boss supports three operational modes controlled by the `mode` setting.
+HA Boss supports three operational modes controlled by the `mode` setting (default `production`). The `MODE` environment variable sets it only when config.yaml does not set `mode`; a `mode:` in config.yaml wins. The shipped templates leave `mode` unset so `MODE` works with them (except `config-dev.yaml`, which sets `testing`).
 
 | Mode | Description | Notifications | Use Case |
 |------|-------------|---------------|----------|
@@ -596,7 +596,7 @@ mode: "production"
 ```
 
 ```bash
-# Environment variable
+# Or the environment variable (only when config.yaml does not set mode)
 MODE=production
 ```
 
@@ -618,7 +618,7 @@ mode: "dry_run"
 ```
 
 ```bash
-# Environment variable
+# Or the environment variable (only when config.yaml does not set mode)
 MODE=dry_run
 ```
 

@@ -41,4 +41,5 @@ rest:
   retry_attempts: 2
   retry_base_delay_seconds: 0.5
 
+# Set here, so the MODE env var is ignored; delete this line to choose the mode via MODE.
 mode: "testing"

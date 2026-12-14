@@ -159,10 +159,11 @@ self_test:
   result_entity_id: "input_text.ha_boss_selftest_result"
 
 # Operational mode (HA Boss is read-only in every mode)
-# - production: send notifications
+# - production: send notifications (the default)
 # - dry_run: log notifications instead of sending them
 # - testing: like production; use with a test HA instance
-mode: "production"
+# Left unset so the MODE environment variable can choose it; setting it here overrides MODE.
+# mode: "production"
 
 # Logging configuration
 logging:
