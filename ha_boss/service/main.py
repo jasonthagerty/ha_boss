@@ -392,7 +392,9 @@ class HABossService:
             self.state = ServiceState.STOPPED
 
         except asyncio.CancelledError:
-            # Not an Exception: without this a stop() waiting on _cleanup_done hangs
+            # Not an Exception: without this a stop() waiting on _cleanup_done hangs.
+            # A second cancellation interrupts only this await; the shielded cleanup
+            # still runs to the end and sets _cleanup_done.
             self.state = ServiceState.ERROR
             await asyncio.shield(self._cleanup())
             raise

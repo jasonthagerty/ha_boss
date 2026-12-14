@@ -359,7 +359,8 @@ class MonitoringConfig(RemovedKeysMixin, ConfigSection):
     reconnect_settle_seconds: int = Field(
         default=120,
         description=(
-            "Suppress issue reporting for this long after each WebSocket connect. "
+            "Suppress issue reporting for this long after each WebSocket connect, "
+            "including the first one at startup. "
             "A Home Assistant restart briefly blanks every entity; without a settling "
             "window that reads as a house-wide outage and alerts on everything "
             "(0 disables)"
