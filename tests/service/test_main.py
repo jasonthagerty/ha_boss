@@ -495,6 +495,66 @@ class TestHABossServiceStop:
         assert "Background task periodic_heartbeat failed during shutdown: boom" in caplog.text
 
 
+class TestRunForever:
+    """run_forever() returns only once shutdown has finished cleaning up."""
+
+    @pytest.mark.asyncio
+    async def test_waits_for_cleanup_after_signal(self, service: HABossService) -> None:
+        """Regression: it returned as soon as stop() set the shutdown event (its first
+        step), so asyncio.run() cancelled the rest of the cleanup."""
+        import signal
+
+        async def fake_start() -> None:
+            service.state = ServiceState.RUNNING
+
+        release = asyncio.Event()
+
+        async def slow_monitor_stop() -> None:
+            await release.wait()
+
+        service.health_monitor = MagicMock(stop=AsyncMock(side_effect=slow_monitor_stop))
+        service.database = MagicMock(close=AsyncMock())
+        loop = asyncio.get_running_loop()
+        with (
+            patch.object(service, "start", new=fake_start),
+            patch.object(loop, "add_signal_handler") as add_handler,
+        ):
+            runner = asyncio.create_task(service.run_forever())
+            for _ in range(3):
+                await asyncio.sleep(0)
+            handlers = {c.args[0]: c.args[1] for c in add_handler.call_args_list}
+            handlers[signal.SIGTERM]()  # what the loop does on SIGTERM
+            for _ in range(10):
+                await asyncio.sleep(0)
+
+            assert not runner.done()  # still waiting for the health monitor to stop
+            service.database.close.assert_not_awaited()
+
+            release.set()
+            await asyncio.wait_for(runner, timeout=1)
+
+        service.database.close.assert_awaited_once()
+        assert service.state == ServiceState.STOPPED
+
+    @pytest.mark.asyncio
+    async def test_cleanup_runs_once(self, service: HABossService) -> None:
+        """Concurrent cleanups share one run; the second waits for the first."""
+        release = asyncio.Event()
+
+        async def slow_close() -> None:
+            await release.wait()
+
+        service.database = MagicMock(close=AsyncMock(side_effect=slow_close))
+        first = asyncio.create_task(service._cleanup())
+        second = asyncio.create_task(service._cleanup())
+        await asyncio.sleep(0)
+        assert not second.done()
+        release.set()
+        await asyncio.gather(first, second)
+
+        service.database.close.assert_awaited_once()
+
+
 class TestHABossServiceCallbacks:
     """Test service callback handlers."""
 

@@ -107,6 +107,9 @@ class HABossService:
         # Background tasks
         self._tasks: list[asyncio.Task[None]] = []
         self._shutdown_event = asyncio.Event()
+        # _cleanup() runs once; this is set when it has finished
+        self._cleanup_started = False
+        self._cleanup_done = asyncio.Event()
 
         self.start_time: datetime | None = None
 
@@ -1033,6 +1036,21 @@ class HABossService:
         logger.info("HA Boss service stopped")
 
     async def _cleanup(self) -> None:
+        """Stop background tasks and components, once.
+
+        A second (or concurrent) call waits for the first to finish instead of
+        stopping everything again.
+        """
+        if self._cleanup_started:
+            await self._cleanup_done.wait()
+            return
+        self._cleanup_started = True
+        try:
+            await self._stop_components()
+        finally:
+            self._cleanup_done.set()
+
+    async def _stop_components(self) -> None:
         """Stop background tasks and components, producers before consumers.
 
         Order: the WebSocket client (event stream, reconnects, reload-triggered
@@ -1101,9 +1119,13 @@ class HABossService:
         # Set up signal handlers
         loop = asyncio.get_running_loop()
 
+        stop_tasks: set[asyncio.Task[None]] = set()  # keep a reference until done
+
         def signal_handler(sig: signal.Signals) -> None:
             logger.info(f"Received signal {sig.name}, initiating shutdown...")
-            asyncio.create_task(self.stop())
+            task = asyncio.create_task(self.stop())
+            stop_tasks.add(task)
+            task.add_done_callback(stop_tasks.discard)
 
         # Register signal handlers
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -1114,6 +1136,10 @@ class HABossService:
 
         # Wait for shutdown signal
         await self._shutdown_event.wait()
+        # stop() sets the event before it cleans up. Returning now would let
+        # asyncio.run() cancel the unfinished cleanup (health monitor, HA client and
+        # database never closed), so wait for it.
+        await self._cleanup_done.wait()
 
         logger.info("Service run completed")
 
