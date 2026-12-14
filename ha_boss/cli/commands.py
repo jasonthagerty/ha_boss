@@ -469,7 +469,9 @@ def validate_config(
         config = load_config(config_path)
 
         console.print("[green]✓[/green] Configuration file valid")
-        loaded_from = config_path or os.environ.get("CONFIG_PATH") or "default locations"
+        loaded_from = (
+            config_path or os.environ.get("CONFIG_PATH", "").strip() or "default locations"
+        )
         console.print(f"[dim]  Loaded from: {loaded_from}[/dim]")
 
         # Show configuration summary

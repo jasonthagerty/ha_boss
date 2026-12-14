@@ -245,6 +245,27 @@ def test_load_config_config_path_env_missing_file(tmp_path, monkeypatch):
         load_config()
 
 
+def test_load_config_config_path_env_is_trimmed_and_expanded(tmp_path, monkeypatch):
+    """Surrounding whitespace (e.g. from a .env line) is ignored and ~ expands."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    _minimal_config(tmp_path / "config.yaml", "production")
+    _minimal_config(tmp_path / "chosen.yaml", "testing")
+    monkeypatch.setenv("CONFIG_PATH", "  ~/chosen.yaml  ")
+
+    assert load_config().mode == "testing"
+
+
+def test_load_config_config_path_env_directory_is_rejected(tmp_path, monkeypatch):
+    """A CONFIG_PATH naming a directory gets a clear error."""
+    monkeypatch.chdir(tmp_path)
+    _minimal_config(tmp_path / "config.yaml", "production")
+    monkeypatch.setenv("CONFIG_PATH", str(tmp_path))
+
+    with pytest.raises(ConfigurationError, match="CONFIG_PATH is not a file"):
+        load_config()
+
+
 def test_load_config_empty_config_path_env_uses_search_paths(tmp_path, monkeypatch):
     """An empty CONFIG_PATH counts as unset."""
     monkeypatch.chdir(tmp_path)

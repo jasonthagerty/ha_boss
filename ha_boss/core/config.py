@@ -707,10 +707,12 @@ def load_config(config_path: Path | str | None = None) -> Config:
         ConfigurationError: If configuration is invalid or cannot be loaded
     """
     # Find config file: explicit path > CONFIG_PATH > search paths
-    if config_path is None and (env_path := os.environ.get("CONFIG_PATH")):
-        config_path = Path(env_path)
+    if config_path is None and (env_path := os.environ.get("CONFIG_PATH", "").strip()):
+        config_path = Path(env_path).expanduser()
         if not config_path.exists():
             raise ConfigurationError(f"CONFIG_PATH points to a missing file: {config_path}")
+        if not config_path.is_file():
+            raise ConfigurationError(f"CONFIG_PATH is not a file: {config_path}")
     if config_path is None:
         search_paths = [
             Path("config.yaml"),
