@@ -262,9 +262,10 @@ volumes:
 |-------|---------|-----------|
 | `health_events` | Health check results and state changes | Per `retention_days` |
 
-Databases created by older versions also keep the unused `entities`, `integrations` and
-`state_history` tables (nothing writes to them any more). The daily cleanup still removes
-`state_history` rows older than `retention_days`; the tables themselves are not dropped.
+Discovery data (`automations`, `scenes`, `scripts`, their `*_entities` junctions and
+`discovery_refreshes`) is rebuilt from Home Assistant at startup. Upgrading a database
+from an older version drops the tables of removed features once (see
+[Database Migrations](../DATABASE_MIGRATIONS.md)).
 
 **Database Maintenance**:
 

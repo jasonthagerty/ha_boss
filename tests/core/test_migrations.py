@@ -1,764 +1,610 @@
-"""Tests for database migrations."""
+"""Tests for database schema versioning and the v12 -> v13 rebuild.
 
+The v12 fixtures are plain-SQL snapshots of databases written by the last release with
+the old migration chain (see fixtures/generate_v12_fixtures.py): a fresh install and a
+v2 database upgraded through migrations v3-v12. Both hold rows under instance
+'default' and under a second instance, and the upgraded one the removed features'
+tables.
+"""
+
+import sqlite3
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select
 
+from ha_boss.core.config import Config
 from ha_boss.core.database import (
     CURRENT_DB_VERSION,
+    OLDEST_UPGRADABLE_DB_VERSION,
+    Automation,
+    AutomationEntity,
+    Base,
     Database,
-    DatabaseVersion,
+    HealthEvent,
+    init_database,
 )
-from ha_boss.core.migrations.v4_add_automation_tracking import (
-    downgrade_v4_to_v3,
-    migrate_v3_to_v4,
-)
-
-# Tables every database created by an older HA Boss has (their ORM models are gone, so
-# fresh installs no longer create them). Faking an old database from a fresh schema
-# must add them back, as later migrations alter them. v3 shapes.
-_LEGACY_TABLES_DDL = (
-    """
-        CREATE TABLE entities (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            instance_id VARCHAR(255) NOT NULL DEFAULT 'default',
-            entity_id VARCHAR(255) NOT NULL,
-            domain VARCHAR(50) NOT NULL,
-            friendly_name VARCHAR(255),
-            device_id VARCHAR(255),
-            integration_id VARCHAR(255),
-            last_seen DATETIME NOT NULL,
-            last_state VARCHAR(255),
-            is_monitored BOOLEAN NOT NULL DEFAULT 1,
-            created_at DATETIME NOT NULL,
-            updated_at DATETIME NOT NULL
-        )
-    """,
-    """
-        CREATE TABLE integrations (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            instance_id VARCHAR(255) NOT NULL DEFAULT 'default',
-            entry_id VARCHAR(255) NOT NULL,
-            domain VARCHAR(100) NOT NULL,
-            title VARCHAR(255) NOT NULL,
-            source VARCHAR(50),
-            entity_ids TEXT,
-            is_discovered BOOLEAN NOT NULL DEFAULT 0,
-            disabled BOOLEAN NOT NULL DEFAULT 0,
-            last_successful_reload DATETIME,
-            consecutive_failures INTEGER NOT NULL DEFAULT 0,
-            circuit_breaker_open_until DATETIME,
-            created_at DATETIME NOT NULL,
-            updated_at DATETIME NOT NULL
-        )
-    """,
-    """
-        CREATE TABLE state_history (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            instance_id VARCHAR(255) NOT NULL DEFAULT 'default',
-            entity_id VARCHAR(255) NOT NULL,
-            old_state VARCHAR(255),
-            new_state VARCHAR(255) NOT NULL,
-            timestamp DATETIME NOT NULL,
-            context JSON
-        )
-    """,
-)
-
-
-async def _add_legacy_tables(session) -> None:
-    for ddl in _LEGACY_TABLES_DDL:
-        await session.execute(text(ddl))
-
-
-@pytest.fixture
-async def v3_database(tmp_path):
-    """Create a v3 database for migration testing."""
-    db_path = tmp_path / "test_v3.db"
-    database = Database(str(db_path))
-
-    # Initialize database
-    await database.init_db()
-
-    # Manually set version to 3 (simulating v3 database)
-    async with database.async_session() as session:
-        # Delete current version record
-        await session.execute(text("DELETE FROM schema_version"))
-
-        # Insert v3 version
-        v3_version = DatabaseVersion(
-            version=3,
-            applied_at=datetime.now(UTC),
-            description="Test v3 database",
-        )
-        session.add(v3_version)
-        await session.commit()
-
-    yield database
-
-    await database.close()
-
-
-@pytest.fixture
-async def fresh_database(tmp_path):
-    """Create a fresh database."""
-    db_path = tmp_path / "test_fresh.db"
-    database = Database(str(db_path))
-    yield database
-    await database.close()
-
-
-@pytest.mark.asyncio
-async def test_migration_v3_to_v4_creates_tables(v3_database):
-    """Test that v3→v4 migration creates automation tracking tables."""
-    # Run migration
-    async with v3_database.async_session() as session:
-        await migrate_v3_to_v4(session)
-
-    # Verify automation_executions table exists
-    async with v3_database.async_session() as session:
-        result = await session.execute(
-            text(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='automation_executions'"
-            )
-        )
-        table = result.scalar()
-        assert table == "automation_executions"
-
-    # Verify automation_service_calls table exists
-    async with v3_database.async_session() as session:
-        result = await session.execute(
-            text(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='automation_service_calls'"
-            )
-        )
-        table = result.scalar()
-        assert table == "automation_service_calls"
-
-
-@pytest.mark.asyncio
-async def test_migration_v3_to_v4_creates_indexes(v3_database):
-    """Test that v3→v4 migration creates all required indexes."""
-    # Run migration
-    async with v3_database.async_session() as session:
-        await migrate_v3_to_v4(session)
-
-    # Get all indexes for automation_executions
-    async with v3_database.async_session() as session:
-        result = await session.execute(
-            text(
-                "SELECT name FROM sqlite_master WHERE type='index' "
-                "AND tbl_name='automation_executions'"
-            )
-        )
-        indexes = {row[0] for row in result.fetchall()}
-
-    # Verify expected indexes exist (excluding auto-created primary key index)
-    expected_indexes = {
-        "ix_automation_executions_instance_id",
-        "ix_automation_executions_automation_id",
-        "idx_automation_executions_executed_at",  # Using idx_ prefix for explicit indexes
-        "idx_automation_executions_instance_automation",
-    }
-    assert expected_indexes.issubset(indexes), f"Missing indexes: {expected_indexes - indexes}"
-
-    # Get all indexes for automation_service_calls
-    async with v3_database.async_session() as session:
-        result = await session.execute(
-            text(
-                "SELECT name FROM sqlite_master WHERE type='index' "
-                "AND tbl_name='automation_service_calls'"
-            )
-        )
-        indexes = {row[0] for row in result.fetchall()}
-
-    # Verify expected indexes exist
-    expected_indexes = {
-        "ix_automation_service_calls_instance_id",
-        "ix_automation_service_calls_automation_id",
-        "idx_automation_service_calls_service_name",  # Using idx_ prefix for explicit indexes
-        "idx_automation_service_calls_called_at",
-        "idx_automation_service_calls_instance_automation",
-    }
-    assert expected_indexes.issubset(indexes), f"Missing indexes: {expected_indexes - indexes}"
-
-
-@pytest.mark.asyncio
-async def test_migration_v3_to_v4_no_duplicate_indexes(v3_database):
-    """Test that migration doesn't create duplicate indexes."""
-    # Run migration
-    async with v3_database.async_session() as session:
-        await migrate_v3_to_v4(session)
-
-    # Get all indexes and check for duplicates by columns
-    async with v3_database.async_session() as session:
-        # Check automation_executions indexes
-        result = await session.execute(
-            text(
-                "SELECT name, sql FROM sqlite_master WHERE type='index' "
-                "AND tbl_name='automation_executions' AND sql IS NOT NULL"
-            )
-        )
-        indexes = result.fetchall()
-
-        # Extract column definitions and check for duplicates
-        column_defs = [idx[1] for idx in indexes]
-
-        # Check for duplicate executed_at indexes
-        executed_at_indexes = [
-            sql for sql in column_defs if "executed_at" in sql and "instance" not in sql
-        ]
-        assert (
-            len(executed_at_indexes) == 1
-        ), f"Duplicate executed_at indexes found: {executed_at_indexes}"
-
-        # Check automation_service_calls indexes
-        result = await session.execute(
-            text(
-                "SELECT name, sql FROM sqlite_master WHERE type='index' "
-                "AND tbl_name='automation_service_calls' AND sql IS NOT NULL"
-            )
-        )
-        indexes = result.fetchall()
-        column_defs = [idx[1] for idx in indexes]
-
-        # Check for duplicate called_at indexes
-        called_at_indexes = [
-            sql for sql in column_defs if "called_at" in sql and "instance" not in sql
-        ]
-        assert (
-            len(called_at_indexes) == 1
-        ), f"Duplicate called_at indexes found: {called_at_indexes}"
-
-        # Check for duplicate service_name indexes
-        service_name_indexes = [
-            sql for sql in column_defs if "service_name" in sql and "instance" not in sql
-        ]
-        assert (
-            len(service_name_indexes) == 1
-        ), f"Duplicate service_name indexes found: {service_name_indexes}"
-
-
-@pytest.mark.asyncio
-async def test_migration_v3_to_v4_updates_version(v3_database):
-    """Test that migration updates schema version to 4."""
-    # Verify starting at v3
-    version = await v3_database.get_version()
-    assert version == 3
-
-    # Run migration
-    async with v3_database.async_session() as session:
-        await migrate_v3_to_v4(session)
-
-    # Verify version updated to 4
-    version = await v3_database.get_version()
-    assert version == 4
-
-
-@pytest.mark.asyncio
-async def test_downgrade_v4_to_v3_drops_tables(v3_database):
-    """Test that v4→v3 downgrade drops automation tracking tables."""
-    # Run migration to v4
-    async with v3_database.async_session() as session:
-        await migrate_v3_to_v4(session)
-
-    # Verify tables exist
-    async with v3_database.async_session() as session:
-        result = await session.execute(
-            text(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='automation_executions'"
-            )
-        )
-        assert result.scalar() == "automation_executions"
-
-    # Run downgrade
-    async with v3_database.async_session() as session:
-        await downgrade_v4_to_v3(session)
-
-    # Verify tables dropped
-    async with v3_database.async_session() as session:
-        result = await session.execute(
-            text(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='automation_executions'"
-            )
-        )
-        assert result.scalar() is None
-
-        result = await session.execute(
-            text(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='automation_service_calls'"
-            )
-        )
-        assert result.scalar() is None
-
-
-@pytest.mark.asyncio
-async def test_automatic_migration_on_init(tmp_path):
-    """Test that migrations run automatically during database initialization."""
-    db_path = tmp_path / "test_auto_migrate.db"
-    database = Database(str(db_path))
-
-    # Initialize database
-    await database.init_db()
-
-    # Manually set version to 3
-    async with database.async_session() as session:
-        await _add_legacy_tables(session)
-        await session.execute(text("DELETE FROM schema_version"))
-        v3_version = DatabaseVersion(
-            version=3,
-            applied_at=datetime.now(UTC),
-            description="Test v3",
-        )
-        session.add(v3_version)
-        await session.commit()
-
-    # Close and reopen - should trigger migration
-    await database.close()
-
-    database = Database(str(db_path))
-    await database.init_db()
-
-    # Verify version is now CURRENT_DB_VERSION (all migrations ran)
-    version = await database.get_version()
-    assert version == CURRENT_DB_VERSION
-
-    # Verify v4 tables exist
-    async with database.async_session() as session:
-        result = await session.execute(
-            text(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name='automation_executions'"
-            )
-        )
-        assert result.scalar() == "automation_executions"
-
-        # Verify v5 tables exist
-        result = await session.execute(
-            text("SELECT name FROM sqlite_master WHERE type='table' AND name='runtime_config'")
-        )
-        assert result.scalar() == "runtime_config"
-
-        # Migrations still upgrade the legacy tables an old database keeps
-        entity_cols = {row[1] for row in await session.execute(text("PRAGMA table_info(entities)"))}
-        assert "healing_suppressed" in entity_cols  # v6
-        integration_cols = {
-            row[1] for row in await session.execute(text("PRAGMA table_info(integrations)"))
-        }
-        assert "iot_class" in integration_cols  # v12
-
-    await database.close()
-
-
-@pytest.mark.asyncio
-async def test_fresh_database_no_migration(fresh_database):
-    """Test that fresh databases don't run migrations."""
-    # Initialize fresh database
-    await fresh_database.init_db()
-
-    # Should be at current version immediately
-    version = await fresh_database.get_version()
-    assert version == CURRENT_DB_VERSION
-
-    # Tables should exist
-    async with fresh_database.async_session() as session:
-        result = await session.execute(
-            text("SELECT name FROM sqlite_master WHERE type='table' AND name='schema_version'")
-        )
-        assert result.scalar() == "schema_version"
-
-        # The retired out-of-scope audit table is not created on fresh installs
-        # (it only survives on databases upgraded through migration v11).
-        result = await session.execute(
-            text(
-                "SELECT name FROM sqlite_master "
-                "WHERE type='table' AND name='out_of_scope_audit_status'"
-            )
-        )
-        assert result.scalar() is None
-
-
-@pytest.mark.asyncio
-async def test_migration_idempotent(v3_database):
-    """Test that running migration twice doesn't cause errors."""
-    # Run migration twice
-    async with v3_database.async_session() as session:
-        await migrate_v3_to_v4(session)
-
-    async with v3_database.async_session() as session:
-        # Should not raise error due to IF NOT EXISTS clauses
-        await migrate_v3_to_v4(session)
-
-    # Verify still at v4 (version gets incremented, so it will be 4 from first run)
-    version = await v3_database.get_version()
-    assert version == 4
-
-
-@pytest.mark.asyncio
-async def test_migration_error_handling(v3_database):
-    """Test that migration has proper error handling."""
-    # This test verifies that the migration function has try/except blocks
-    # and will raise RuntimeError on failure
-
-    # The migration is wrapped in try/except that catches all exceptions
-    # and raises RuntimeError. We can't easily simulate a real error without
-    # breaking the database, so we just verify the error handling exists
-    # by checking that the migration completes successfully under normal conditions
-
-    # Run migration - should succeed
-    async with v3_database.async_session() as session:
-        await migrate_v3_to_v4(session)
-
-    # Verify it succeeded
-    version = await v3_database.get_version()
-    assert version == 4
-
-
-class TestMigrationRegistry:
-    """Tests for the migration registry system."""
-
-    def test_registry_has_all_migrations(self):
-        """Test that all expected migrations are registered."""
-        from ha_boss.core.migrations import MIGRATION_REGISTRY
-
-        versions = MIGRATION_REGISTRY.all_versions
-        assert 3 in versions, "v3 migration should be registered"
-        assert 4 in versions, "v4 migration should be registered"
-        assert 5 in versions, "v5 migration should be registered"
-        assert 6 in versions, "v6 migration should be registered"
-        assert 7 in versions, "v7 migration should be registered"
-
-    def test_registry_latest_version(self):
-        """Test that latest_version returns correct value."""
-        from ha_boss.core.migrations import MIGRATION_REGISTRY
-
-        assert MIGRATION_REGISTRY.latest_version == CURRENT_DB_VERSION
-
-    def test_get_migrations_for_upgrade_v2_to_v5(self):
-        """Test getting all migrations for a full upgrade path."""
-        from ha_boss.core.migrations import MIGRATION_REGISTRY
-
-        migrations = MIGRATION_REGISTRY.get_migrations_for_upgrade(2, 5)
-
-        assert len(migrations) == 3
-        assert migrations[0].target_version == 3
-        assert migrations[1].target_version == 4
-        assert migrations[2].target_version == 5
-
-    def test_get_migrations_for_upgrade_partial(self):
-        """Test getting migrations for partial upgrade."""
-        from ha_boss.core.migrations import MIGRATION_REGISTRY
-
-        migrations = MIGRATION_REGISTRY.get_migrations_for_upgrade(3, 5)
-
-        assert len(migrations) == 2
-        assert migrations[0].target_version == 4
-        assert migrations[1].target_version == 5
-
-    def test_get_migrations_for_upgrade_single(self):
-        """Test getting single migration."""
-        from ha_boss.core.migrations import MIGRATION_REGISTRY
-
-        migrations = MIGRATION_REGISTRY.get_migrations_for_upgrade(4, 5)
-
-        assert len(migrations) == 1
-        assert migrations[0].target_version == 5
-
-    def test_get_migrations_for_upgrade_none_needed(self):
-        """Test when no migrations needed."""
-        from ha_boss.core.migrations import MIGRATION_REGISTRY
-
-        migrations = MIGRATION_REGISTRY.get_migrations_for_upgrade(5, 5)
-        assert len(migrations) == 0
-
-        migrations = MIGRATION_REGISTRY.get_migrations_for_upgrade(5, 3)
-        assert len(migrations) == 0
-
-    def test_get_migration_by_version(self):
-        """Test getting specific migration by version."""
-        from ha_boss.core.migrations import MIGRATION_REGISTRY
-
-        migration = MIGRATION_REGISTRY.get_migration(4)
-        assert migration is not None
-        assert migration.target_version == 4
-        assert "automation" in migration.description.lower()
-
-    def test_get_migration_nonexistent(self):
-        """Test getting nonexistent migration returns None."""
-        from ha_boss.core.migrations import MIGRATION_REGISTRY
-
-        migration = MIGRATION_REGISTRY.get_migration(999)
-        assert migration is None
-
-
-@pytest.mark.asyncio
-async def test_v6_migration_skips_missing_entities_table(fresh_database):
-    """v5 -> v6 still records v6 when the (unmodelled) entities table is absent."""
-    from ha_boss.core.migrations.v6_add_healing_suppression import migrate_v5_to_v6
-
-    await fresh_database.init_db()
-    async with fresh_database.async_session() as session:
-        await session.execute(text("DELETE FROM schema_version"))
-        session.add(DatabaseVersion(version=5, applied_at=datetime.now(UTC), description="v5"))
-        await session.commit()
-
-    async with fresh_database.async_session() as session:
-        await migrate_v5_to_v6(session)
-
-    async with fresh_database.async_session() as session:
-        tables = {
-            row[0]
-            for row in await session.execute(
-                text("SELECT name FROM sqlite_master WHERE type = 'table'")
-            )
-        }
-        versions = {
-            row[0] for row in await session.execute(text("SELECT version FROM schema_version"))
-        }
-    assert "entities" not in tables
-    assert 6 in versions
-
-
-@pytest.mark.asyncio
-async def test_v12_migration_skips_missing_integrations_table(fresh_database):
-    """v11 -> v12 still records v12 when the (unmodelled) integrations table is absent."""
-    from ha_boss.core.migrations.v12_integration_iot_class import migrate_v11_to_v12
-
-    await fresh_database.init_db()
-    async with fresh_database.async_session() as session:
-        await session.execute(text("DELETE FROM schema_version"))
-        session.add(DatabaseVersion(version=11, applied_at=datetime.now(UTC), description="v11"))
-        await session.commit()
-
-    async with fresh_database.async_session() as session:
-        await migrate_v11_to_v12(session)
-
-    async with fresh_database.async_session() as session:
-        tables = {
-            row[0]
-            for row in await session.execute(
-                text("SELECT name FROM sqlite_master WHERE type = 'table'")
-            )
-        }
-        versions = {
-            row[0] for row in await session.execute(text("SELECT version FROM schema_version"))
-        }
-    assert "integrations" not in tables
-    assert 12 in versions
-
-
-@pytest.mark.asyncio
-async def test_migration_creates_backup(tmp_path):
-    """Test that migration creates a backup file."""
-    db_path = tmp_path / "test_backup.db"
-    database = Database(str(db_path))
-
-    # Initialize database
-    await database.init_db()
-
-    # Manually set version to 3 to trigger migrations
-    async with database.async_session() as session:
-        await _add_legacy_tables(session)
-        await session.execute(text("DELETE FROM schema_version"))
-        v3_version = DatabaseVersion(
-            version=3,
-            applied_at=datetime.now(UTC),
-            description="Test v3",
-        )
-        session.add(v3_version)
-        await session.commit()
-
-    # Close and reopen - should trigger migration and backup
-    await database.close()
-
-    database = Database(str(db_path))
-    await database.init_db()
-
-    # Check backup file exists
-    backup_files = list(tmp_path.glob("test_backup_v3_backup_*.db"))
-    assert len(backup_files) == 1, "Backup file should be created"
-
-    # Verify backup file has content
-    backup_file = backup_files[0]
-    assert backup_file.stat().st_size > 0, "Backup file should not be empty"
-
-    await database.close()
-
-
-# Tests for v7 Migration (Outcome Validation)
-
-
-@pytest.fixture
-async def v6_database(tmp_path):
-    """Create a v6 database for migration testing."""
-    db_path = tmp_path / "test_v6.db"
-    database = Database(str(db_path))
-
-    # Initialize database
-    await database.init_db()
-
-    # Manually set version to 6 (simulating v6 database)
-    async with database.async_session() as session:
-        # Delete current version record
-        await session.execute(text("DELETE FROM schema_version"))
-
-        # Insert v6 version
-        v6_version = DatabaseVersion(
-            version=6,
-            applied_at=datetime.now(UTC),
-            description="Test v6 database",
-        )
-        session.add(v6_version)
-        await session.commit()
-
-    yield database
-
-    await database.close()
-
-
-@pytest.mark.asyncio
-async def test_migration_v6_to_v7_creates_tables(v6_database):
-    """Test that v6→v7 migration creates outcome validation tables."""
-    from ha_boss.core.migrations.v7_add_outcome_validation import migrate_v6_to_v7
-
-    # Run migration
-    async with v6_database.async_session() as session:
-        await migrate_v6_to_v7(session)
-
-    # Verify automation_desired_states table exists
-    async with v6_database.async_session() as session:
-        result = await session.execute(
-            text(
-                "SELECT name FROM sqlite_master WHERE type='table' "
-                "AND name='automation_desired_states'"
-            )
-        )
-        table = result.scalar()
-        assert table == "automation_desired_states"
-
-    # Verify automation_outcome_validations table exists
-    async with v6_database.async_session() as session:
-        result = await session.execute(
-            text(
-                "SELECT name FROM sqlite_master WHERE type='table' "
-                "AND name='automation_outcome_validations'"
-            )
-        )
-        table = result.scalar()
-        assert table == "automation_outcome_validations"
-
-    # Verify automation_outcome_patterns table exists
-    async with v6_database.async_session() as session:
-        result = await session.execute(
-            text(
-                "SELECT name FROM sqlite_master WHERE type='table' "
-                "AND name='automation_outcome_patterns'"
-            )
-        )
-        table = result.scalar()
-        assert table == "automation_outcome_patterns"
-
-
-@pytest.mark.asyncio
-async def test_migration_v6_to_v7_creates_indexes(v6_database):
-    """Test that v6→v7 migration creates all required indexes."""
-    from ha_boss.core.migrations.v7_add_outcome_validation import migrate_v6_to_v7
-
-    # Run migration
-    async with v6_database.async_session() as session:
-        await migrate_v6_to_v7(session)
-
-    # Get all indexes for automation_desired_states
-    async with v6_database.async_session() as session:
-        result = await session.execute(
-            text(
-                "SELECT name FROM sqlite_master WHERE type='index' "
-                "AND tbl_name='automation_desired_states'"
-            )
-        )
-        indexes = [row[0] for row in result.fetchall()]
-        assert "idx_automation_desired_states_automation" in indexes
-        assert "idx_automation_desired_states_unique" in indexes
-
-    # Get all indexes for automation_outcome_validations
-    async with v6_database.async_session() as session:
-        result = await session.execute(
-            text(
-                "SELECT name FROM sqlite_master WHERE type='index' "
-                "AND tbl_name='automation_outcome_validations'"
-            )
-        )
-        indexes = [row[0] for row in result.fetchall()]
-        assert "idx_automation_outcome_validations_execution" in indexes
-        assert "idx_automation_outcome_validations_achieved" in indexes
-
-    # Get all indexes for automation_outcome_patterns
-    async with v6_database.async_session() as session:
-        result = await session.execute(
-            text(
-                "SELECT name FROM sqlite_master WHERE type='index' "
-                "AND tbl_name='automation_outcome_patterns'"
-            )
-        )
-        indexes = [row[0] for row in result.fetchall()]
-        assert "idx_automation_outcome_patterns_automation" in indexes
-        assert "idx_automation_outcome_patterns_unique" in indexes
-
-
-@pytest.mark.asyncio
-async def test_migration_v6_to_v7_updates_version(v6_database):
-    """Test that v6→v7 migration updates schema version."""
-    from ha_boss.core.migrations.v7_add_outcome_validation import migrate_v6_to_v7
-
-    # Verify starting at v6
-    version = await v6_database.get_version()
-    assert version == 6
-
-    # Run migration
-    async with v6_database.async_session() as session:
-        await migrate_v6_to_v7(session)
-
-    # Verify upgraded to v7
-    version = await v6_database.get_version()
-    assert version == 7
-
-
-@pytest.mark.asyncio
-async def test_downgrade_v7_to_v6(v6_database):
-    """Test downgrade from v7 to v6."""
-    from ha_boss.core.migrations.v7_add_outcome_validation import (
-        downgrade_v7_to_v6,
-        migrate_v6_to_v7,
+from ha_boss.core.exceptions import DatabaseError
+from ha_boss.core.migrations import MIGRATION_REGISTRY
+from ha_boss.discovery.entity_discovery import EntityDiscoveryService
+from ha_boss.monitoring.deep_selftest import DeepSelfTest
+from ha_boss.monitoring.health_monitor import HealthIssue, HealthMonitor
+
+FIXTURES = Path(__file__).parent / "fixtures"
+V12_FIXTURES = ["db_v12_fresh.sql", "db_v12_upgraded.sql"]
+
+# Every table v13 keeps; the fixtures seed each of them.
+KEPT_TABLES = {
+    "automation_entities",
+    "automations",
+    "discovery_refreshes",
+    "health_events",
+    "runtime_config",
+    "scene_entities",
+    "scenes",
+    "script_entities",
+    "scripts",
+}
+
+# Some of the tables the removed features left in upgraded databases.
+LEGACY_TABLES = {
+    "entities",
+    "integrations",
+    "state_history",
+    "healing_actions",
+    "automation_executions",
+    "healing_cascade_executions",
+    "out_of_scope_audit_status",
+    "stored_instances",
+}
+
+
+def _load_fixture(name: str, db_path: Path) -> None:
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript((FIXTURES / name).read_text())
+    finally:
+        conn.close()
+
+
+def _query(db_path: Path, sql: str) -> list[tuple[Any, ...]]:
+    conn = sqlite3.connect(db_path)
+    try:
+        return conn.execute(sql).fetchall()
+    finally:
+        conn.close()
+
+
+def _tables(db_path: Path) -> set[str]:
+    rows = _query(
+        db_path, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
     )
+    return {name for (name,) in rows}
 
-    # Run migration to v7
-    async with v6_database.async_session() as session:
-        await migrate_v6_to_v7(session)
 
-    # Verify tables exist
-    async with v6_database.async_session() as session:
-        result = await session.execute(
-            text(
-                "SELECT name FROM sqlite_master WHERE type='table' "
-                "AND name='automation_desired_states'"
-            )
+def _columns(db_path: Path, table: str) -> list[str]:
+    return [row[1] for row in _query(db_path, f"PRAGMA table_info({table})")]
+
+
+def _versions(db_path: Path) -> list[int]:
+    return [v for (v,) in _query(db_path, "SELECT version FROM schema_version ORDER BY version")]
+
+
+def _schema(db_path: Path) -> dict[str, Any]:
+    """Tables with their columns (name, type, notnull, default, pk) and indexes.
+
+    sqlite_* tables are left out: sqlite_sequence survives in databases that once had
+    AUTOINCREMENT tables (it can't be dropped) and holds nothing once they're gone.
+    """
+    schema: dict[str, Any] = {}
+    conn = sqlite3.connect(db_path)
+    try:
+        for table in sorted(_tables(db_path)):
+            columns = [row[1:] for row in conn.execute(f"PRAGMA table_info({table})")]
+            indexes = {}
+            for _seq, name, unique, origin, partial in conn.execute(f"PRAGMA index_list({table})"):
+                cols = tuple(row[2] for row in conn.execute(f"PRAGMA index_info('{name}')"))
+                indexes[name] = (unique, origin, partial, cols)
+            schema[table] = (columns, indexes)
+        schema["views/triggers"] = conn.execute(
+            "SELECT type, name FROM sqlite_master WHERE type IN ('view', 'trigger')"
+        ).fetchall()
+    finally:
+        conn.close()
+    return schema
+
+
+def _backups(db_path: Path) -> list[Path]:
+    return sorted(db_path.parent.glob(f"{db_path.stem}_v*_backup_*{db_path.suffix}"))
+
+
+@pytest.fixture
+async def fresh_schema(tmp_path: Path) -> dict[str, Any]:
+    """Schema of a fresh install by this version."""
+    db_path = tmp_path / "reference" / "fresh.db"
+    db = await init_database(db_path)
+    await db.close()
+    return _schema(db_path)
+
+
+@pytest.fixture(params=V12_FIXTURES)
+def v12_db(request: pytest.FixtureRequest, tmp_path: Path) -> tuple[Path, Path]:
+    """A v12 database loaded from a fixture, plus an untouched copy of it."""
+    db_path = tmp_path / "data" / "ha_boss.db"
+    original = tmp_path / "original" / "ha_boss.db"
+    for path in (db_path, original):
+        path.parent.mkdir(parents=True)
+        _load_fixture(request.param, path)
+    return db_path, original
+
+
+@pytest.fixture
+def upgraded_v12_db(tmp_path: Path) -> Path:
+    """The v12 database upgraded through the old chain (with legacy tables)."""
+    db_path = tmp_path / "data" / "ha_boss.db"
+    db_path.parent.mkdir()
+    _load_fixture("db_v12_upgraded.sql", db_path)
+    return db_path
+
+
+def test_fixtures_are_what_the_tests_assume() -> None:
+    """The ORM keeps exactly KEPT_TABLES (+ schema_version); fixtures cover them."""
+    assert set(Base.metadata.tables) == KEPT_TABLES | {"schema_version"}
+
+
+class TestUpgradeFromV12:
+    """A v12 database is rebuilt to the v13 schema on first start."""
+
+    async def test_reaches_current_version_with_fresh_schema(
+        self, v12_db: tuple[Path, Path], fresh_schema: dict[str, Any]
+    ) -> None:
+        db_path, original = v12_db
+        assert _versions(original)[-1] == 12
+
+        db = await init_database(db_path)
+        assert await db.get_version() == CURRENT_DB_VERSION == 13
+        assert await db.validate_version() == (True, "Database version v13 is current")
+        await db.close()
+
+        assert _schema(db_path) == fresh_schema
+        assert _versions(db_path) == [*_versions(original), 13]
+        for table in KEPT_TABLES:
+            assert "instance_id" not in _columns(db_path, table)
+
+    async def test_keeps_default_rows_with_their_values(self, v12_db: tuple[Path, Path]) -> None:
+        db_path, original = v12_db
+
+        db = await init_database(db_path)
+        await db.close()
+
+        for table in sorted(KEPT_TABLES):
+            columns = ", ".join(c.name for c in Base.metadata.tables[table].columns)
+            where = ""
+            if "instance_id" in _columns(original, table):
+                where = " WHERE instance_id = 'default'"
+            expected = _query(original, f"SELECT {columns} FROM {table}{where} ORDER BY id")
+            assert expected, f"fixture has no 'default' rows in {table}"
+            assert _query(db_path, f"SELECT {columns} FROM {table} ORDER BY id") == expected
+
+        # Spot-check values by name
+        rows = _query(
+            db_path, "SELECT entity_id, state, mode, is_monitored FROM automations ORDER BY id"
         )
-        assert result.scalar() == "automation_desired_states"
+        assert rows == [
+            ("automation.morning_lights", "on", "single", 1),
+            ("automation.night_mode", "off", "restart", 0),
+        ]
+        assert _query(db_path, "SELECT key, value, updated_by FROM runtime_config") == [
+            ("monitoring.grace_period_seconds", "300", "dashboard")
+        ]
 
-    # Run downgrade
-    async with v6_database.async_session() as session:
-        await downgrade_v7_to_v6(session)
-
-    # Verify tables are dropped
-    async with v6_database.async_session() as session:
-        result = await session.execute(
-            text(
-                "SELECT name FROM sqlite_master WHERE type='table' "
-                "AND name='automation_desired_states'"
-            )
+    async def test_drops_rows_of_other_instances(self, v12_db: tuple[Path, Path]) -> None:
+        db_path, original = v12_db
+        scoped = [t for t in sorted(KEPT_TABLES) if "instance_id" in _columns(original, t)]
+        assert scoped and all(
+            _query(original, f"SELECT COUNT(*) FROM {t} WHERE instance_id = 'upstairs'")[0][0]
+            for t in scoped
         )
-        assert result.scalar() is None
 
-    # Verify version is back to v6
-    version = await v6_database.get_version()
-    assert version == 6
+        db = await init_database(db_path)
+        await db.close()
+
+        for table in scoped:
+            (default_rows,) = _query(
+                original, f"SELECT COUNT(*) FROM {table} WHERE instance_id = 'default'"
+            )[0]
+            assert _query(db_path, f"SELECT COUNT(*) FROM {table}")[0][0] == default_rows
+        # The upstairs copies shared entity ids with the default rows; only one is left
+        assert _query(
+            db_path,
+            "SELECT COUNT(*) FROM automations WHERE entity_id = 'automation.morning_lights'",
+        ) == [(1,)]
+
+    async def test_drops_legacy_tables(self, upgraded_v12_db: Path) -> None:
+        assert LEGACY_TABLES <= _tables(upgraded_v12_db)
+
+        db = await init_database(upgraded_v12_db)
+        await db.close()
+
+        assert _tables(upgraded_v12_db) == KEPT_TABLES | {"schema_version"}
+        # Their indexes went with them
+        index_tables = _query(
+            upgraded_v12_db, "SELECT DISTINCT tbl_name FROM sqlite_master WHERE type = 'index'"
+        )
+        assert {t for (t,) in index_tables} <= KEPT_TABLES | {"schema_version"}
+
+    async def test_backs_up_the_v12_database_first(self, v12_db: tuple[Path, Path]) -> None:
+        db_path, original = v12_db
+
+        db = await init_database(db_path)
+        await db.close()
+
+        (backup,) = _backups(db_path)
+        assert backup.name.startswith("ha_boss_v12_backup_")
+        assert _schema(backup) == _schema(original)
+        assert _versions(backup) == _versions(original)
+
+    async def test_service_paths_work_on_the_upgraded_database(
+        self, v12_db: tuple[Path, Path]
+    ) -> None:
+        """Discovery, health-event writes and the self-test integrity check."""
+        db_path, _ = v12_db
+        db = await init_database(db_path)
+        config = Config(
+            home_assistant={"url": "http://localhost:8123", "token": "test_token"},
+            self_test={"enabled": True},
+        )
+        try:
+            # Discovery: re-discover an automation the database already has
+            ha_client = MagicMock()
+            ha_client.get_config = AsyncMock(return_value={"state": "RUNNING"})
+            ha_client.get_states = AsyncMock(
+                return_value=[
+                    {
+                        "entity_id": "automation.morning_lights",
+                        "state": "on",
+                        "attributes": {"id": "1", "friendly_name": "Morning lights"},
+                    }
+                ]
+            )
+            ha_client.get_automation_config = AsyncMock(
+                return_value={
+                    "id": "1",
+                    "triggers": [{"trigger": "state", "entity_id": "light.porch"}],
+                    "actions": [
+                        {"action": "light.turn_on", "target": {"entity_id": "light.garage"}}
+                    ],
+                }
+            )
+            ha_client.get_script_config = AsyncMock()
+            discovery = EntityDiscoveryService(ha_client, db, config)
+            await discovery.discover_and_refresh(trigger_type="periodic")
+
+            assert {"light.porch", "light.garage"} <= discovery.get_monitored_entities()
+            async with db.async_session() as session:
+                automations = (
+                    await session.execute(
+                        select(Automation).where(
+                            Automation.entity_id == "automation.morning_lights"
+                        )
+                    )
+                ).scalars()
+                assert len(automations.all()) == 1
+                related = await session.execute(
+                    select(AutomationEntity.entity_id).where(
+                        AutomationEntity.automation_id == "automation.morning_lights"
+                    )
+                )
+                assert set(related.scalars()) == {"light.porch", "light.garage"}
+
+            # Health events
+            monitor = HealthMonitor(config, db, MagicMock())
+            await monitor._persist_health_event(
+                HealthIssue(
+                    entity_id="sensor.new", issue_type="unavailable", detected_at=datetime.now(UTC)
+                )
+            )
+            async with db.async_session() as session:
+                events = await session.execute(
+                    select(HealthEvent.event_type).where(HealthEvent.entity_id == "sensor.new")
+                )
+                assert events.scalars().all() == ["unavailable"]
+
+            # Deep self-test: the refresh above is the latest successful one
+            selftest = DeepSelfTest(
+                config=config,
+                ha_client=ha_client,
+                database=db,
+                notification_manager=MagicMock(),
+                websocket_client=MagicMock(),
+            )
+            assert await selftest._check_discovery_integrity() == []
+        finally:
+            await db.close()
+
+    async def test_second_start_is_a_no_op(self, v12_db: tuple[Path, Path]) -> None:
+        db_path, _ = v12_db
+        db = await init_database(db_path)
+        await db.close()
+        schema, versions, backups = _schema(db_path), _versions(db_path), _backups(db_path)
+
+        db = await init_database(db_path)
+        await db.close()
+
+        assert _schema(db_path) == schema
+        assert _versions(db_path) == versions
+        assert _backups(db_path) == backups
+
+    async def test_failed_rebuild_leaves_the_database_untouched(
+        self, upgraded_v12_db: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The rebuild is one transaction: a failure on the last table undoes it all."""
+        original = tmp_path / "original.db"
+        _load_fixture("db_v12_upgraded.sql", original)
+
+        def fail(*args: Any, **kwargs: Any) -> None:
+            raise RuntimeError("disk full")
+
+        # scripts is rebuilt last, after the legacy tables are dropped
+        monkeypatch.setattr(Base.metadata.tables["scripts"], "create", fail)
+
+        db = Database(upgraded_v12_db)
+        with pytest.raises(DatabaseError, match="disk full"):
+            await db.init_db()
+        await db.close()
+
+        assert _schema(upgraded_v12_db) == _schema(original)
+        for table in sorted(KEPT_TABLES | LEGACY_TABLES):
+            assert _query(upgraded_v12_db, f"SELECT * FROM {table}") == _query(
+                original, f"SELECT * FROM {table}"
+            )
+        assert _versions(upgraded_v12_db)[-1] == 12
+
+    async def test_missing_not_null_column_fails_loudly(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "ha_boss.db"
+        _load_fixture("db_v12_fresh.sql", db_path)
+        _drop_column(db_path, "automations", "state")
+        before = _schema(db_path)
+
+        db = Database(db_path)
+        with pytest.raises(DatabaseError, match="automations: NOT NULL column state"):
+            await db.init_db()
+        await db.close()
+
+        assert _schema(db_path) == before
+        assert _versions(db_path) == [12]
+
+    async def test_missing_column_with_a_default_is_filled(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "ha_boss.db"
+        _load_fixture("db_v12_fresh.sql", db_path)
+        _drop_column(db_path, "runtime_config", "updated_by")
+
+        db = await init_database(db_path)
+        await db.close()
+
+        assert _query(db_path, "SELECT key, updated_by FROM runtime_config") == [
+            ("monitoring.grace_period_seconds", "dashboard")
+        ]
+
+    async def test_duplicate_rows_keep_the_lowest_id(
+        self, upgraded_v12_db: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Upgraded databases lack some unique indexes v13 adds: copy one row per key."""
+        tables = (
+            "automation_entities",
+            "scene_entities",
+            "script_entities",
+            "automations",
+            "scenes",
+            "scripts",
+        )
+        conn = sqlite3.connect(upgraded_v12_db)
+        # The junction tables never had a unique index there; drop the registry
+        # tables' (instance_id, entity_id) one too, to cover their entity_id key.
+        for table in ("automations", "scenes", "scripts"):
+            conn.execute(f"DROP INDEX ix_{table}_instance_entity")
+        expected = {}
+        for table in tables:
+            columns = ", ".join(c.name for c in Base.metadata.tables[table].columns)
+            expected[table] = conn.execute(
+                f"SELECT {columns} FROM {table} WHERE instance_id = 'default' ORDER BY id"
+            ).fetchall()
+            # A later copy of every 'default' row, with a different discovered_at
+            copied = [c for c in _columns(upgraded_v12_db, table) if c != "id"]
+            values = ["datetime()" if c == "discovered_at" else c for c in copied]
+            conn.execute(
+                f"INSERT INTO {table} ({', '.join(copied)}) "
+                f"SELECT {', '.join(values)} FROM {table} WHERE instance_id = 'default'"
+            )
+        conn.commit()
+        conn.close()
+
+        caplog.set_level("INFO", logger="ha_boss.core.migrations.v13_rebuild_schema")
+        db = await init_database(upgraded_v12_db)
+        await db.close()
+
+        assert _versions(upgraded_v12_db)[-1] == CURRENT_DB_VERSION
+        for table in tables:
+            columns = ", ".join(c.name for c in Base.metadata.tables[table].columns)
+            rows = _query(upgraded_v12_db, f"SELECT {columns} FROM {table} ORDER BY id")
+            assert rows == expected[table]  # the originals, not the later copies
+            assert any(
+                r.message.startswith(f"  rebuilt {table}:")
+                and f"{len(expected[table])} duplicates" in r.message
+                for r in caplog.records
+            ), table
+
+
+def _drop_column(db_path: Path, table: str, column: str) -> None:
+    """Recreate a table without one column (portable to SQLite < 3.35)."""
+    conn = sqlite3.connect(db_path)
+    try:
+        keep = ", ".join(c for c in _columns(db_path, table) if c != column)
+        conn.executescript(f"""
+            CREATE TABLE {table}_tmp AS SELECT {keep} FROM {table};
+            DROP TABLE {table};
+            ALTER TABLE {table}_tmp RENAME TO {table};
+            """)
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("version", [2, 11])
+async def test_refuses_databases_older_than_v12(tmp_path: Path, version: int) -> None:
+    db_path = tmp_path / "ha_boss.db"
+    _load_fixture("db_v12_fresh.sql", db_path)
+    conn = sqlite3.connect(db_path)
+    conn.execute("UPDATE schema_version SET version = ?", (version,))
+    conn.commit()
+    conn.close()
+    before = _schema(db_path)
+
+    db = Database(db_path)
+    with pytest.raises(DatabaseError) as excinfo:
+        await db.init_db()
+    await db.close()
+
+    message = str(excinfo.value)
+    assert f"schema v{version}" in message
+    assert f"only upgrade databases from v{OLDEST_UPGRADABLE_DB_VERSION}" in message
+    assert "f63bc3c" in message  # the release that can upgrade it to v12
+    assert f"delete {db_path}" in message
+    # Nothing touched, nothing backed up
+    assert _schema(db_path) == before
+    assert _versions(db_path) == [version]
+    assert _backups(db_path) == []
+
+
+async def test_refuses_database_newer_than_current(tmp_path: Path) -> None:
+    """Refused before create_all: a table the newer schema dropped isn't recreated."""
+    db_path = tmp_path / "ha_boss.db"
+    db = await init_database(db_path)
+    await db.close()
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "INSERT INTO schema_version (version, applied_at) VALUES (?, '2027-01-01 00:00:00')",
+        (CURRENT_DB_VERSION + 1,),
+    )
+    conn.execute("DROP TABLE runtime_config")
+    conn.commit()
+    conn.close()
+    before = _schema(db_path)
+
+    db = Database(db_path)
+    with pytest.raises(DatabaseError, match=f"too new \\(v{CURRENT_DB_VERSION + 1}"):
+        await db.init_db()
+    await db.close()
+
+    assert _schema(db_path) == before
+    assert "runtime_config" not in _tables(db_path)
+    assert _backups(db_path) == []
+
+
+@pytest.mark.parametrize("setup", ["empty_version_table", "no_version_table", "legacy_only"])
+async def test_refuses_unversioned_database_with_tables(tmp_path: Path, setup: str) -> None:
+    """Tables without a schema version can't be stamped current (or upgraded)."""
+    db_path = tmp_path / "ha_boss.db"
+    conn = sqlite3.connect(db_path)
+    if setup == "legacy_only":
+        conn.execute("CREATE TABLE state_history (id INTEGER PRIMARY KEY, entity_id TEXT)")
+    else:
+        conn.close()
+        _load_fixture("db_v12_upgraded.sql", db_path)
+        conn = sqlite3.connect(db_path)
+        if setup == "empty_version_table":
+            conn.execute("DELETE FROM schema_version")
+        else:
+            conn.execute("DROP TABLE schema_version")
+    conn.commit()
+    conn.close()
+    before = _schema(db_path)
+
+    db = Database(db_path)
+    with pytest.raises(DatabaseError, match="no schema version"):
+        await db.init_db()
+    await db.close()
+
+    assert _schema(db_path) == before
+    assert _backups(db_path) == []
+
+
+async def test_empty_schema_version_table_alone_is_a_fresh_install(
+    tmp_path: Path, fresh_schema: dict[str, Any]
+) -> None:
+    db_path = tmp_path / "ha_boss.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE schema_version (id INTEGER NOT NULL, version INTEGER NOT NULL, "
+        "applied_at DATETIME NOT NULL, description VARCHAR(255), PRIMARY KEY (id), "
+        "UNIQUE (version))"
+    )
+    conn.close()
+
+    db = await init_database(db_path)
+    await db.close()
+
+    assert _versions(db_path) == [CURRENT_DB_VERSION]
+    assert _schema(db_path) == fresh_schema
+
+
+async def test_fresh_install_stamps_current_version(
+    tmp_path: Path, fresh_schema: dict[str, Any]
+) -> None:
+    db_path = tmp_path / "ha_boss.db"
+    db = await init_database(db_path)
+    await db.close()
+
+    assert _versions(db_path) == [CURRENT_DB_VERSION]
+    assert _tables(db_path) == KEPT_TABLES | {"schema_version"}
+    assert _schema(db_path) == fresh_schema
+    assert _backups(db_path) == []
+    for table in KEPT_TABLES:
+        assert "instance_id" not in _columns(db_path, table)
+
+
+async def test_fresh_install_second_start_is_a_no_op(tmp_path: Path) -> None:
+    db_path = tmp_path / "ha_boss.db"
+    db = await init_database(db_path)
+    await db.close()
+    schema = _schema(db_path)
+
+    db = await init_database(db_path)
+    await db.close()
+
+    assert _schema(db_path) == schema
+    assert _versions(db_path) == [CURRENT_DB_VERSION]
+    assert _backups(db_path) == []
+
+
+def test_registry_upgrades_v12_to_current() -> None:
+    assert MIGRATION_REGISTRY.latest_version == CURRENT_DB_VERSION
+    migrations = MIGRATION_REGISTRY.get_migrations_for_upgrade(12, CURRENT_DB_VERSION)
+    assert [m.target_version for m in migrations] == [13]
+    assert MIGRATION_REGISTRY.get_migrations_for_upgrade(13, 13) == []
+
+
+@pytest.mark.asyncio
+async def test_backup_never_overwrites_an_earlier_backup(tmp_path: Path) -> None:
+    """Two backups in the same second get distinct files; the first keeps its content."""
+    db_path = tmp_path / "ha_boss.db"
+    db = Database(db_path)
+    await db.init_db()
+    frozen = MagicMock(wraps=datetime)
+    frozen.now.return_value = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
+    try:
+        with patch("ha_boss.core.database.datetime", frozen):
+            first = await db._backup_database(12)
+            original = first.read_bytes()
+            async with db.engine.begin() as conn:
+                await conn.exec_driver_sql("CREATE TABLE marker (x INTEGER)")
+            second = await db._backup_database(12)
+    finally:
+        await db.close()
+
+    assert first != second
+    assert first.exists() and second.exists()
+    assert first.read_bytes() == original
+    assert second.name == "ha_boss_v12_backup_20260101_120000_1.db"

@@ -30,7 +30,6 @@ from sqlalchemy import func, select
 
 from ha_boss.core.config import Config
 from ha_boss.core.database import (
-    INSTANCE_ID,
     AutomationEntity,
     Database,
     DiscoveryRefresh,
@@ -150,7 +149,6 @@ class DeepSelfTest:
                 await session.execute(
                     select(DiscoveryRefresh)
                     .where(DiscoveryRefresh.success.is_(True))
-                    .where(DiscoveryRefresh.instance_id == INSTANCE_ID)
                     .order_by(DiscoveryRefresh.id.desc())
                     .limit(1)
                 )
@@ -166,15 +164,7 @@ class DeepSelfTest:
             )
             total_refs = 0
             for name, found, model in sources:
-                # Rows left under an old multi-instance id are never pruned; don't let
-                # them hide a broken extraction.
-                rows = (
-                    await session.execute(
-                        select(func.count())
-                        .select_from(model)
-                        .where(model.instance_id == INSTANCE_ID)
-                    )
-                ).scalar_one()
+                rows = (await session.execute(select(func.count()).select_from(model))).scalar_one()
                 total_refs += rows
                 if found > 0 and rows == 0:
                     problems.append(

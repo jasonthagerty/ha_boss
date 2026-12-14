@@ -575,7 +575,7 @@ When adding new features:
    - Document in Configuration wiki page
 
 8. **Database**
-   - New tables/columns → a migration in `core/migrations/` (register it and bump `CURRENT_DB_VERSION`)
+   - New tables/columns → change the ORM models plus a migration in `core/migrations/` (register it and bump `CURRENT_DB_VERSION`); see [Database Migrations](../DATABASE_MIGRATIONS.md)
    - Update database schema documentation
 
 ### Formatting Standards
