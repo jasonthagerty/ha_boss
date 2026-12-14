@@ -210,7 +210,10 @@ class ActionVerifier:
                 try:
                     await task
                 except asyncio.CancelledError:
-                    pass
+                    # Swallow the task's own cancellation, not one aimed at the caller
+                    current = asyncio.current_task()
+                    if current is not None and current.cancelling():
+                        raise
         self._pending.clear()
         logger.debug("action_verifier: all pending checks cancelled")
 

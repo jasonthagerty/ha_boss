@@ -623,3 +623,29 @@ class TestConfig:
 
         with _pytest.raises(ValidationError):
             ActionVerificationConfig(delay_seconds=0)
+
+
+@pytest.mark.asyncio
+async def test_shutdown_propagates_its_own_cancellation() -> None:
+    """shutdown() swallows a pending check's CancelledError, not one aimed at its caller."""
+    verifier = _make_verifier()
+    release = asyncio.Event()
+
+    async def slow_to_die() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await release.wait()
+            raise
+
+    verifier._pending["light.x"] = asyncio.create_task(slow_to_die())
+    await asyncio.sleep(0)
+
+    stopper = asyncio.create_task(verifier.shutdown())
+    await asyncio.sleep(0)
+    stopper.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(stopper, return_exceptions=True)
+
+    assert stopper.cancelled()

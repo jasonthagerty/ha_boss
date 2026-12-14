@@ -79,6 +79,9 @@ class HABossService:
     Wires up the components that monitor the configured Home Assistant: WebSocket
     events feed the state tracker, the health monitor detects issues, and the
     notification escalator alerts on them.
+
+    An instance is single-use: start() once, stop() once. Its shutdown state is not
+    reset, so create a new instance to run again.
     """
 
     def __init__(self, config: Config) -> None:

@@ -911,7 +911,10 @@ class EntityDiscoveryService:
             try:
                 await self._periodic_task
             except asyncio.CancelledError:
-                pass
+                # Swallow the task's own cancellation, not one aimed at the caller
+                current = asyncio.current_task()
+                if current is not None and current.cancelling():
+                    raise
             self._periodic_task = None
 
     async def get_automations_for_entity(self, entity_id: str) -> list[dict[str, Any]]:
