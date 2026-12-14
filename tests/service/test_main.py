@@ -165,16 +165,20 @@ class TestHABossServiceStart:
         client: AsyncMock,
         spawned: list[str] | None = None,
         discovery_error: Exception | None = None,
+        real_websocket: bool = False,
     ) -> dict[str, Any]:
         """Start the service with every component mocked except the integration classifier.
 
         Background tasks are not run; when ``spawned`` is given, the name of each
         coroutine handed to ``asyncio.create_task`` is appended to it. With
-        ``discovery_error``, the startup entity discovery raises it.
+        ``discovery_error``, the startup entity discovery raises it. With
+        ``real_websocket``, the real WebSocketClient is built (patch its start()).
 
         Returns:
             The EntityDiscoveryService and StateTracker class mocks.
         """
+        from ha_boss.monitoring.websocket_client import WebSocketClient
+
         with (
             patch("ha_boss.service.main.Database") as mock_db_class,
             patch("ha_boss.core.ha_client.HomeAssistantClient", return_value=client),
@@ -187,7 +191,10 @@ class TestHABossServiceStart:
             patch("ha_boss.service.main.HealthMonitor", return_value=AsyncMock()),
             patch("ha_boss.service.main.NotificationEscalator"),
             patch("ha_boss.service.main.NotificationManager"),
-            patch("ha_boss.service.main.WebSocketClient", return_value=AsyncMock()),
+            patch(
+                "ha_boss.service.main.WebSocketClient",
+                **({"new": WebSocketClient} if real_websocket else {"return_value": AsyncMock()}),
+            ),
         ):
             mock_db = AsyncMock()
             mock_db.validate_version = AsyncMock(return_value=(True, "current"))
@@ -497,6 +504,47 @@ class TestHABossServiceCallbacks:
         await service._on_websocket_connected("2026.7.4")
 
         mock_health_monitor.begin_settling_period.assert_called_once_with(120)
+
+    @pytest.mark.asyncio
+    async def test_reconnect_opens_settling_window_with_self_test_off(
+        self, service: HABossService
+    ) -> None:
+        """reconnect_settle_seconds must not depend on self_test.enabled.
+
+        Regression: start() only wired on_connected when the deep self-test was
+        enabled (off by default), so with it off nothing quieted health reporting
+        after a Home Assistant restart. Builds the real WebSocketClient as start()
+        does and drives a reconnect through its auth handshake.
+        """
+        import json
+
+        from ha_boss.monitoring.websocket_client import WebSocketClient
+
+        assert not service.config.self_test.enabled
+        service.config.monitoring.reconnect_settle_seconds = 120
+        client = TestHABossServiceStart._client([])
+        with patch.object(WebSocketClient, "start", new=AsyncMock()):
+            await TestHABossServiceStart._start_with_mocked_components(
+                service, client, real_websocket=True
+            )
+        assert isinstance(service.websocket_client, WebSocketClient)
+        assert service.health_monitor is not None
+        service.health_monitor.begin_settling_period = MagicMock()
+
+        socket = AsyncMock()
+        socket.recv = AsyncMock(
+            side_effect=[
+                json.dumps({"type": "auth_required"}),
+                json.dumps({"type": "auth_ok", "ha_version": "2026.12.0"}),
+            ]
+        )
+        with patch("websockets.connect", new=AsyncMock(return_value=socket)):
+            await service.websocket_client.connect()
+
+        service.health_monitor.begin_settling_period.assert_called_once_with(120)
+        # The deep self-test part stays off
+        assert service.deep_selftest is None
+        assert not [t for t in service._tasks if t.get_name() == "deep_selftest_version_check"]
 
     @pytest.mark.asyncio
     async def test_on_health_issue_notifies_on_detection(self, service: HABossService) -> None:

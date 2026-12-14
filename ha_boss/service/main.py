@@ -304,7 +304,9 @@ class HABossService:
                 else None
             ),
             on_connect_lost=self._on_connect_lost,
-            on_connected=self._on_websocket_connected if self.deep_selftest else None,
+            # Always wired: every (re)connect opens the health monitor's settling
+            # window; the handler runs the deep self-test part only when it exists.
+            on_connected=self._on_websocket_connected,
         )
         if self.deep_selftest is not None:
             self.deep_selftest.websocket_client = self.websocket_client
