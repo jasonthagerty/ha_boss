@@ -736,6 +736,7 @@ def load_config(config_path: Path | str | None = None) -> Config:
     """
     # Find config file: explicit path > CONFIG_PATH > search paths
     config_path = resolve_config_path(config_path)
+    # Only an explicit path can be missing here; resolve_config_path checks the others
     if not config_path.exists():
         raise ConfigurationError(f"Configuration file not found: {config_path}")
 

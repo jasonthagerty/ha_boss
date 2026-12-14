@@ -56,7 +56,7 @@ class TestInitCommand:
 
     def test_init_config_mode_settable_by_env(self, temp_dirs, monkeypatch):
         """The config.yaml written by init leaves mode unset, so MODE takes effect."""
-        runner.invoke(
+        result = runner.invoke(
             app,
             [
                 "init",
@@ -66,6 +66,7 @@ class TestInitCommand:
                 str(temp_dirs["data"]),
             ],
         )
+        assert result.exit_code == 0, result.output
         monkeypatch.chdir(temp_dirs["tmp"])
         monkeypatch.setenv("HA_URL", "http://h:8123")
         monkeypatch.setenv("HA_TOKEN", "t")
