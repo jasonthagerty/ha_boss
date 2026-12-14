@@ -1647,7 +1647,7 @@ docker exec ha-boss ls -la /app/config/
 docker exec ha-boss cat /app/config/config.yaml
 
 # Check environment variables (MODE applies only when config.yaml does not set mode)
-docker-compose exec haboss env | grep -E "HA_|LOG_|MODE"
+docker-compose exec haboss env | grep -E "HA_|LOGGING__|MODE|CONFIG_PATH"
 
 # Validate configuration
 docker-compose exec haboss haboss config validate
