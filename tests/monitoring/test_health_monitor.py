@@ -1405,3 +1405,66 @@ class TestEpisodeIdentityDuringSend:
         )
         await health_monitor.check_entity_state(self._state("unavailable"))
         assert [i.issue_type for i in reported] == ["unavailable", "recovered", "unavailable"]
+
+
+class TestPersistenceFailureDoesNotBlockAlerts:
+    """A database error while recording an event never blocks the alert or its clearing."""
+
+    @staticmethod
+    def _monitor(
+        health_monitor: HealthMonitor, mock_state_tracker: StateTracker
+    ) -> list[HealthIssue]:
+        reported: list[HealthIssue] = []
+
+        async def on_issue(issue: HealthIssue) -> None:
+            reported.append(issue)
+
+        health_monitor.on_issue_detected = on_issue
+        health_monitor._persist_health_event = AsyncMock(  # type: ignore[method-assign]
+            side_effect=DatabaseError("database is locked")
+        )
+        mock_state_tracker.is_entity_monitored = AsyncMock(return_value=True)
+        return reported
+
+    @staticmethod
+    def _state(value: str) -> EntityState:
+        return EntityState(entity_id="sensor.x", state=value, last_updated=datetime.now(UTC))
+
+    @pytest.mark.asyncio
+    async def test_alert_sent_and_cleared_when_persisting_fails(
+        self, health_monitor: HealthMonitor, mock_state_tracker: StateTracker
+    ) -> None:
+        reported = self._monitor(health_monitor, mock_state_tracker)
+        health_monitor._issue_tracker["sensor.x"] = (
+            "unavailable",
+            datetime.now(UTC) - timedelta(hours=1),
+        )
+
+        await health_monitor.check_entity_state(self._state("unavailable"))
+        assert "sensor.x" in health_monitor._reported_issues
+        await health_monitor.check_entity_state(self._state("on"))
+
+        assert [i.issue_type for i in reported] == ["unavailable", "recovered"]
+        assert "sensor.x" not in health_monitor._reported_issues
+
+    @pytest.mark.asyncio
+    async def test_recovery_during_send_cleared_when_persisting_fails(
+        self, health_monitor: HealthMonitor, mock_state_tracker: StateTracker
+    ) -> None:
+        """The post-send recovery path also clears the alert despite a database error."""
+        reported = self._monitor(health_monitor, mock_state_tracker)
+        health_monitor._issue_tracker["sensor.x"] = (
+            "unavailable",
+            datetime.now(UTC) - timedelta(hours=1),
+        )
+
+        async def on_issue(issue: HealthIssue) -> None:
+            reported.append(issue)
+            if issue.issue_type == "unavailable":
+                await health_monitor.check_entity_state(self._state("on"))
+
+        health_monitor.on_issue_detected = on_issue
+
+        await health_monitor.check_entity_state(self._state("unavailable"))
+
+        assert [i.issue_type for i in reported] == ["unavailable", "recovered"]

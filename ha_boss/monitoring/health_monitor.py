@@ -410,8 +410,12 @@ class HealthMonitor:
             integration_url=self._integration_url(entity_id),
         )
 
-        # Persist to database
-        await self._persist_health_event(issue)
+        # Persist to database. Best effort: _persist_health_event logs a failure, and
+        # the alert must go out regardless.
+        try:
+            await self._persist_health_event(issue)
+        except DatabaseError:
+            pass
 
         # Call callback if registered
         if self.on_issue_detected:
@@ -443,8 +447,12 @@ class HealthMonitor:
             },
         )
 
-        # Persist to database
-        await self._persist_health_event(issue)
+        # Persist to database. Best effort: _persist_health_event logs a failure, and
+        # the alert must be cleared regardless.
+        try:
+            await self._persist_health_event(issue)
+        except DatabaseError:
+            pass
 
         # Tell the service, so it can clear the alert it raised for this entity.
         # Without this the recovery is only ever written to the database and the
