@@ -1468,3 +1468,30 @@ class TestPersistenceFailureDoesNotBlockAlerts:
         await health_monitor.check_entity_state(self._state("unavailable"))
 
         assert [i.issue_type for i in reported] == ["unavailable", "recovered"]
+
+
+@pytest.mark.asyncio
+async def test_stop_propagates_its_own_cancellation(health_monitor: HealthMonitor) -> None:
+    """stop() swallows the monitor task's CancelledError, not one aimed at its caller."""
+    import asyncio
+
+    release = asyncio.Event()
+
+    async def slow_to_die() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await release.wait()
+            raise
+
+    health_monitor._monitor_task = asyncio.create_task(slow_to_die())
+    await asyncio.sleep(0)
+
+    stopper = asyncio.create_task(health_monitor.stop())
+    await asyncio.sleep(0)
+    stopper.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(stopper, return_exceptions=True)
+
+    assert stopper.cancelled()

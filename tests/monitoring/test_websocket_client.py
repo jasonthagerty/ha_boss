@@ -828,3 +828,29 @@ async def test_stop_cancels_reload_refresh(mock_config):
     assert client._refresh_task is None
     await asyncio.sleep(0)
     assert sources == ["scene_reload"]
+
+
+@pytest.mark.asyncio
+async def test_stop_propagates_its_own_cancellation(mock_config):
+    """stop() swallows the cancelled task's CancelledError, not one aimed at its caller."""
+    release = asyncio.Event()
+
+    async def slow_to_die() -> None:
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            await release.wait()  # still cleaning up when the caller is cancelled
+            raise
+
+    client = WebSocketClient(mock_config)
+    client._listen_task = asyncio.create_task(slow_to_die())
+    await asyncio.sleep(0)
+
+    stopper = asyncio.create_task(client.stop())
+    await asyncio.sleep(0)  # stop() is now waiting for the listen task
+    stopper.cancel()
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(stopper, return_exceptions=True)
+
+    assert stopper.cancelled()

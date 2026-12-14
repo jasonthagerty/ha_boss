@@ -507,14 +507,20 @@ class WebSocketClient:
 
     @staticmethod
     async def _cancel(task: asyncio.Task[None] | None) -> None:
-        """Cancel a task and wait for it to end (no-op if done, or if it is the caller)."""
-        if task is None or task.done() or task is asyncio.current_task():
+        """Cancel a task and wait for it to end (no-op if done, or if it is the caller).
+
+        The task's own CancelledError is swallowed; one aimed at the caller (the
+        caller is itself being cancelled while it waits) propagates.
+        """
+        current = asyncio.current_task()
+        if task is None or task.done() or task is current:
             return
         task.cancel()
         try:
             await task
         except asyncio.CancelledError:
-            pass
+            if current is not None and current.cancelling():
+                raise
 
     async def ping(self) -> bool:
         """Send ping to check connection health.

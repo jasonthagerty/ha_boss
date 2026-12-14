@@ -108,7 +108,10 @@ class HealthMonitor:
             try:
                 await self._monitor_task
             except asyncio.CancelledError:
-                pass
+                # Swallow the monitor task's cancellation, not one aimed at the caller
+                current = asyncio.current_task()
+                if current is not None and current.cancelling():
+                    raise
         logger.info("Health monitor stopped")
 
     async def _monitor_loop(self) -> None:
