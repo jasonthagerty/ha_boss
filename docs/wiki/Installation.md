@@ -599,7 +599,7 @@ logging:
 database:
   retention_days: 90             # Keep 3 months of history
 
-mode: "production"
+mode: "production"               # overrides MODE; delete this line to set it via MODE
 ```
 
 ### Development/Testing (Aggressive)
@@ -637,7 +637,7 @@ monitoring:
     - "alarm_control_panel.*"    # Security system
   grace_period_seconds: 300
 
-mode: "production"
+mode: "production"               # overrides MODE; delete this line to set it via MODE
 ```
 
 ## Troubleshooting
