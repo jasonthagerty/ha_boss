@@ -29,7 +29,7 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0.0",
     "aiosqlite>=0.19.0",
     "pyyaml>=6.0",
-    "typer[all]>=0.9.0",
+    "typer>=0.12.0",
     "rich>=13.7.0",
 ]
 
@@ -40,7 +40,6 @@ dev = [
     "pytest-cov>=4.1.0",
     "pytest-mock>=3.12.0",
     "black>=23.12.0",
-    "flake8>=6.1.0",
     "ruff>=0.1.8",
     "mypy>=1.7.0",
     "pre-commit>=3.5.0",
