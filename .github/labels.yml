@@ -13,6 +13,14 @@
   color: "0075ca"
   description: "Improvements or additions to documentation"
 
+- name: "integration"
+  color: "c5def5"
+  description: "Connecting to or monitoring Home Assistant"
+
+- name: "performance"
+  color: "f9d0c4"
+  description: "CPU, memory, startup or response time"
+
 - name: "ci-failure"
   color: "b60205"
   description: "CI/CD pipeline failure"

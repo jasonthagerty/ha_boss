@@ -29,7 +29,7 @@ body:
     attributes:
       label: Description
       description: Describe the integration issue you're experiencing
-      placeholder: HA Boss cannot reload the Zigbee integration...
+      placeholder: HA Boss doesn't alert when my Zigbee devices go unavailable...
     validations:
       required: true
 

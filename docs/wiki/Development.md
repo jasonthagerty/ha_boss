@@ -27,12 +27,6 @@ This comprehensive guide covers everything you need to know to contribute to HA 
   - Install: `curl -LsSf https://astral.sh/uv/install.sh | sh`
   - Alternative: Standard pip/venv (slower but works)
 
-### Optional Tools
-
-- **GitHub MCP Server** (recommended for issue/PR management)
-  - See [Claude Code Integration](#claude-code-integration) section
-  - Alternative: GitHub CLI (`gh`)
-
 ### Tools Pre-installed in CI
 
 The following are available in GitHub Actions runners:
@@ -823,75 +817,6 @@ Custom slash commands available in `.claude/commands/`:
 /lint                           # Check code quality
 /ci-check                       # Full CI simulation
 ```
-
-### GitHub MCP Server Integration
-
-**Recommended** for all GitHub operations (issues, PRs, labels).
-
-**Why Use GitHub MCP Server?**
-
-- Works in any environment (web, desktop, containers, CI/CD)
-- Direct API access through structured MCP tools
-- No dependency on `gh` CLI installation
-- Consistent interface across all Claude Code deployments
-- Enables automated issue creation from CI failures
-
-**Setup Instructions:**
-
-1. **Install GitHub MCP Server:**
-   ```bash
-   # Install globally via npm (optional, npx can be used without install)
-   npm install -g @modelcontextprotocol/server-github
-   ```
-
-2. **Create GitHub Personal Access Token:**
-   - GitHub Settings → Developer settings → Personal access tokens → Tokens (classic)
-   - Click "Generate new token (classic)"
-   - Select scopes: `repo`, `issues`, `workflow`
-   - Copy token immediately (cannot be retrieved later)
-
-3. **Configure MCP Server:**
-
-   Create or edit user-level config:
-   - Linux/Mac: `~/.config/claude/mcp.json`
-   - Windows: `%APPDATA%\Claude\mcp.json`
-
-   ```json
-   {
-     "mcpServers": {
-       "github": {
-         "command": "npx",
-         "args": ["-y", "@modelcontextprotocol/server-github"],
-         "env": {
-           "GITHUB_TOKEN": "ghp_your_actual_token_here"
-         }
-       }
-     }
-   }
-   ```
-
-4. **Restart Claude Code** to load configuration
-
-5. **Verify Installation:**
-   - GitHub tools should be available in Claude Code
-   - Can create/update issues, PRs, add labels, etc.
-
-**Security Notes:**
-
-- **NEVER commit** `mcp.json` with real tokens
-- Store in user-level config directory (not tracked by git)
-- `.claude/mcp.json.example` is for reference only
-- Protect tokens like passwords
-- Rotate tokens periodically
-
-**Troubleshooting:**
-
-- "GitHub MCP server not found" → Ensure `npx` is available (requires Node.js)
-- "Authentication failed" → Verify token has correct scopes (`repo`, `issues`)
-- "Permission denied" → Check token hasn't expired
-- Config not loading → Ensure `mcp.json` is in correct OS location
-
-**Detailed Guide:** See `.claude/GITHUB_MCP_SETUP.md` for comprehensive setup instructions.
 
 ### Remote Development
 
