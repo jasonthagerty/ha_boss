@@ -224,7 +224,11 @@ class HABossService:
             }
             await self.state_tracker.update_state(event_data)
 
-        logger.info(f"✓ State tracker initialized with {len(states)} entities")
+        tracked = len(await self.state_tracker.get_all_states())
+        logger.info(
+            f"✓ State tracker initialized: tracking {tracked} of {len(states)} entities "
+            "(scoped by discovery)"
+        )
 
         # 6. Classify integrations by iot_class (cloud vs local) so the health
         # monitor can treat internet-dependent integrations (PSN, Plex, Life360)
