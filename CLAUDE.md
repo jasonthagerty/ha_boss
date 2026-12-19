@@ -93,13 +93,26 @@ in UTC CI. Not caused by current changes.
 
 ## Deployment
 
-Production runs in Docker on host `blackbox` (container `ha-boss`, image
-`ha-boss:dev` built from this repo via the dev compose overlay). The deployed
-`docker-compose.yml` has a **local, uncommitted edit** that uncomments the
-`HA_URL`/`HA_TOKEN` `environment:` lines so the container receives them (the repo
-template keeps them commented). **Never overwrite blackbox's `docker-compose.yml`,
-`.env`, or `config/config.yaml`** — they are deployment-local. Deploy code by
-syncing the `ha_boss/` package, then rebuild + restart.
+Production runs in Docker on host `blackbox` (container `ha-boss`), using the
+published image `ghcr.io/jasonthagerty/ha-boss:latest` from the plain
+`docker-compose.yml` (`pull_policy: always`), not a local build. CI's "Docker Build
+and Publish" workflow pushes `:latest` after each merge to `main`, so deploying is a
+pull and restart:
+
+```bash
+docker tag ghcr.io/jasonthagerty/ha-boss:latest ha-boss:rollback-$(date +%Y%m%d)
+docker compose pull haboss
+docker image inspect ghcr.io/jasonthagerty/ha-boss:latest \
+  --format '{{index .Config.Labels "org.opencontainers.image.revision"}}'  # = main's SHA?
+docker compose up -d haboss
+```
+
+The deployed `docker-compose.yml` has a **local, uncommitted edit** that uncomments
+the `HA_URL`/`HA_TOKEN` `environment:` lines so the container receives them (the
+repo template keeps them commented). **Never overwrite blackbox's
+`docker-compose.yml`, `.env`, or `config/config.yaml`** — they are
+deployment-local. The dev overlay (`docker-compose.dev.yml`, image `ha-boss:dev`)
+builds from source for local testing only.
 
 ## Workflow
 

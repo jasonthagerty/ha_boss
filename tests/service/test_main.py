@@ -1,6 +1,7 @@
 """Tests for main service orchestration."""
 
 import asyncio
+import logging
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -66,9 +67,10 @@ class TestHABossServiceStart:
 
     @pytest.mark.asyncio
     async def test_start_initializes_components(
-        self, service: HABossService, mock_config: Config
+        self, service: HABossService, mock_config: Config, caplog: pytest.LogCaptureFixture
     ) -> None:
         """Test that start() initializes all components."""
+        caplog.set_level(logging.INFO, logger="ha_boss.service.main")
         # Mock all component initializations
         with (
             patch("ha_boss.service.main.Database") as mock_db_class,
@@ -91,7 +93,12 @@ class TestHABossServiceStart:
             mock_db_class.return_value = mock_db
 
             mock_client = AsyncMock()
-            mock_client.get_states = AsyncMock(return_value=[])
+            mock_client.get_states = AsyncMock(
+                return_value=[
+                    {"entity_id": "light.porch", "state": "on"},
+                    {"entity_id": "sensor.unreferenced", "state": "1"},
+                ]
+            )
             mock_client.get_integration_manifests = AsyncMock(return_value=[])
             mock_client.get_entity_registry = AsyncMock(return_value=[])
             mock_ha_client_class.return_value = mock_client
@@ -115,6 +122,8 @@ class TestHABossServiceStart:
 
             mock_tracker = AsyncMock()
             mock_tracker.initialize = AsyncMock()
+            # Discovery scoped the snapshot down to one entity
+            mock_tracker.get_all_states = AsyncMock(return_value={"light.porch": MagicMock()})
             mock_state_tracker.return_value = mock_tracker
 
             mock_monitor = AsyncMock()
@@ -158,6 +167,9 @@ class TestHABossServiceStart:
             assert tracker_kwargs.get("entity_discovery") is mock_entity_disc
             # WebSocket now uses start() instead of connect() for initialization
             mock_ws.start.assert_called_once()
+
+            # The startup log reports the scoped count, not the size of the snapshot
+            assert "tracking 1 of 2 entities" in caplog.text
 
     @staticmethod
     async def _start_with_mocked_components(
