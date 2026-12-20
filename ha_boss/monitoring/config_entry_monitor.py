@@ -40,6 +40,10 @@ FAILED_STATES = frozenset({"setup_error", "setup_retry", "migration_error", "fai
 # in one of these without an open episode is not a problem.
 TRANSITIONAL_STATES = frozenset({"setup_in_progress", "unload_in_progress", "not_loaded"})
 
+# not_loaded keeps an open episode only this long: a slow HA startup is over well
+# within it, while an entry left unloaded (e.g. unloaded by hand) ends its episode.
+NOT_LOADED_HOLD = timedelta(minutes=15)
+
 # A change of kind (e.g. reauth -> setup_error while HA reloads an entry the user
 # just re-authenticated) must last this long before it replaces the alert.
 KIND_CHANGE_HOLD = timedelta(seconds=60)
@@ -87,6 +91,8 @@ class ConfigEntryMonitor:
         # entry_id -> (kind, first check that saw it) for a kind differing from the
         # alert that is up; replaces the alert once held for KIND_CHANGE_HOLD
         self._kind_change: dict[str, tuple[str, datetime]] = {}
+        # entry_id -> since when the entry has been not_loaded
+        self._not_loaded_since: dict[str, datetime] = {}
         # entry_id -> problem last alerted on, delivered or not (cleared on recovery)
         self._alerted: dict[str, ConfigEntryProblem] = {}
         # entry_id -> problem whose alert was delivered (no further attempts)
@@ -122,6 +128,7 @@ class ConfigEntryMonitor:
         self._entries = {}
         self._reauth_flows = {}
         self._open = {}
+        self._not_loaded_since = {}
         self._kind_change = {}
         self._alerted = {}
         self._reported = {}
@@ -242,40 +249,32 @@ class ConfigEntryMonitor:
 
     def _update_episodes(self, now: datetime) -> None:
         """Open, update and close episodes to match the current entries and flows."""
-        found = self._find_problems()
+        not_loaded = {e for e, entry in self._entries.items() if entry.get("state") == "not_loaded"}
+        self._not_loaded_since = {e: self._not_loaded_since.get(e, now) for e in not_loaded}
+        found = self._find_problems(now)
         for entry_id, (kind, domain, title, reason) in found.items():
             episode = self._open.get(entry_id)
+            problem = ConfigEntryProblem(
+                entry_id=entry_id,
+                domain=domain,
+                title=title,
+                kind=kind,
+                reason=reason,
+                since=episode.since if episode else now,
+                is_cloud=kind != REAUTH and self._is_cloud(domain),
+            )
             if episode is None:
                 self._kind_change.pop(entry_id, None)
-                problem = ConfigEntryProblem(
-                    entry_id=entry_id,
-                    domain=domain,
-                    title=title,
-                    kind=kind,
-                    reason=reason,
-                    since=now,
-                    is_cloud=kind != REAUTH and self._is_cloud(domain),
-                )
                 detail = f": {reason}" if reason else ""
                 logger.info(
                     f"Config entry {title} ({domain}) is {kind}{detail}; alerting if it "
                     f"lasts {self._grace_for(problem).total_seconds():.0f}s"
                 )
-            else:
-                problem = ConfigEntryProblem(
-                    entry_id=entry_id,
-                    domain=domain,
-                    title=title,
-                    kind=kind,
-                    reason=reason,
-                    since=episode.since,
-                    is_cloud=kind != REAUTH and self._is_cloud(domain),
-                )
             self._open[entry_id] = problem
         for entry_id in [e for e in self._open if e not in found]:
             del self._open[entry_id]
 
-    def _find_problems(self) -> dict[str, tuple[str, str, str, str | None]]:
+    def _find_problems(self, now: datetime) -> dict[str, tuple[str, str, str, str | None]]:
         """Current problem per entry as (kind, domain, title, reason); reauth wins."""
         found: dict[str, tuple[str, str, str, str | None]] = {}
 
@@ -288,7 +287,11 @@ class ConfigEntryMonitor:
             if state in FAILED_STATES:
                 found[entry_id] = (state, domain, title, entry.get("reason"))
             elif state in TRANSITIONAL_STATES and entry_id in self._open:
-                # A retry or reload in progress: keep the open episode as it was
+                if state == "not_loaded" and (
+                    now - self._not_loaded_since[entry_id] >= NOT_LOADED_HOLD
+                ):
+                    continue  # Left unloaded: the episode ends
+                # A retry, reload or startup in progress: keep the open episode as it was
                 episode = self._open[entry_id]
                 found[entry_id] = (episode.kind, domain, title, episode.reason)
 
@@ -325,7 +328,13 @@ class ConfigEntryMonitor:
 
 
 def _is_snapshot(changes: list[dict[str, Any]]) -> bool:
-    """A subscribe snapshot: every item has type None (an empty list is one too)."""
+    """A subscribe snapshot: every item has type None (an empty list is one too).
+
+    Safe for the empty list: Home Assistant sends each change as a one-item list
+    (``[{"type": change, ...}]``, see ``config_entries_subscribe`` and
+    ``config_entries_flow_subscribe`` in homeassistant/components/config/
+    config_entries.py), so only a snapshot of zero entries or flows is empty.
+    """
     return all(change.get("type") is None for change in changes)
 
 

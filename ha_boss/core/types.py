@@ -11,6 +11,8 @@ from urllib.parse import quote
 
 # ConfigEntryProblem.kind for an entry whose credentials need renewing
 REAUTH = "reauth"
+# ConfigEntryProblem kinds alerted at ERROR severity (the rest are WARNING)
+ERROR_KINDS = frozenset({REAUTH, "setup_error", "migration_error"})
 
 
 class HealthIssue:

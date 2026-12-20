@@ -191,7 +191,7 @@ class WebSocketClient:
         self,
         command: dict[str, Any],
         handler: Callable[[list[dict[str, Any]]], None] | None = None,
-    ) -> None:
+    ) -> int:
         """Send a subscribe command and wait for its result.
 
         Args:
@@ -199,6 +199,9 @@ class WebSocketClient:
             handler: For commands whose events carry a list (not ``subscribe_events``):
                 called with each event's list. Registered before sending, because
                 some commands send their first event before the result.
+
+        Returns:
+            The subscription's message id
 
         Raises:
             HomeAssistantConnectionError: Not connected, or Home Assistant refused it
@@ -209,6 +212,17 @@ class WebSocketClient:
         message_id = self._next_id()
         if handler is not None:
             self._subscription_handlers[message_id] = handler
+        try:
+            await self._await_subscribe_result(message_id, command)
+        except BaseException:
+            self._subscription_handlers.pop(message_id, None)
+            raise
+        return message_id
+
+    async def _await_subscribe_result(self, message_id: int, command: dict[str, Any]) -> None:
+        """Send ``command`` with ``message_id`` and wait for its result (see _subscribe)."""
+        if not self._ws:
+            raise HomeAssistantConnectionError("Not connected to WebSocket")
 
         await self._ws.send(json.dumps({"id": message_id, **command}))
 
@@ -221,7 +235,6 @@ class WebSocketClient:
             response = json.loads(await self._ws.recv())
             if response.get("type") == "result" and response.get("id") == message_id:
                 if not response.get("success"):
-                    self._subscription_handlers.pop(message_id, None)
                     raise HomeAssistantConnectionError(
                         f"Failed to subscribe ({command.get('event_type') or command['type']}): "
                         f"{response}"
@@ -508,7 +521,10 @@ class WebSocketClient:
         if self.on_notification_action:
             await self.subscribe_events("mobile_app_notification_action")
         # Config entry health. Optional: these commands need an admin token, and
-        # refusing them must not take down state monitoring.
+        # refusing them must not take down state monitoring. They work as a pair: if
+        # either is refused, the other's events are dropped too, so the monitor isn't
+        # left acting on half the picture.
+        subscribed: list[int] = []
         for command, handler in (
             ("config_entries/subscribe", self.on_config_entries),
             ("config_entries/flow/subscribe", self.on_config_flows),
@@ -516,12 +532,15 @@ class WebSocketClient:
             if handler is None:
                 continue
             try:
-                await self._subscribe({"type": command}, handler)
+                subscribed.append(await self._subscribe({"type": command}, handler))
                 logger.info(f"Subscribed to {command}")
             except HomeAssistantConnectionError as e:
                 logger.warning(f"{e}; integration failure/reauth alerts are unavailable")
+                for message_id in subscribed:
+                    self._subscription_handlers.pop(message_id, None)
                 if self.on_config_entries_unavailable is not None:
                     self.on_config_entries_unavailable()
+                break
 
     async def start(self) -> None:
         """Start WebSocket client and begin listening for events.

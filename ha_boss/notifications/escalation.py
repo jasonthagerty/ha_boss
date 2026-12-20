@@ -3,7 +3,7 @@
 import logging
 
 from ha_boss.core.config import Config
-from ha_boss.core.types import REAUTH, ConfigEntryProblem, HealthIssue
+from ha_boss.core.types import ERROR_KINDS, ConfigEntryProblem, HealthIssue
 from ha_boss.notifications import (
     NotificationChannel,
     NotificationContext,
@@ -137,7 +137,7 @@ class NotificationEscalator:
             notification_type=NotificationType.INTEGRATION_PROBLEM,
             severity=(
                 NotificationSeverity.ERROR
-                if problem.kind in (REAUTH, "setup_error", "migration_error")
+                if problem.kind in ERROR_KINDS
                 else NotificationSeverity.WARNING
             ),
             integration_id=problem.entry_id,

@@ -540,3 +540,23 @@ async def test_broken_push_service_does_not_loop_and_recovery_clears(config) -> 
     ha_client.call_service.assert_any_await(
         "persistent_notification", "dismiss", {"notification_id": "haboss_integration_problem_e1"}
     )
+
+
+@pytest.mark.asyncio
+async def test_entry_left_not_loaded_ends_its_episode(monitor, callbacks) -> None:
+    """E.g. a failing entry unloaded by hand: the alert clears after NOT_LOADED_HOLD."""
+    from ha_boss.monitoring.config_entry_monitor import NOT_LOADED_HOLD
+
+    _, on_resolved = callbacks
+    start = datetime.now(UTC)
+    monitor._entries["e1"] = _entry(state="setup_error")
+    monitor._update_episodes(start)
+    await monitor.check(start + GRACE + timedelta(seconds=1))
+
+    unloaded = start + GRACE + timedelta(seconds=30)
+    monitor._entries["e1"] = _entry(state="not_loaded")
+    monitor._update_episodes(unloaded)
+    await monitor.check(unloaded + NOT_LOADED_HOLD - timedelta(seconds=30))
+    on_resolved.assert_not_awaited()
+    await monitor.check(unloaded + NOT_LOADED_HOLD)
+    on_resolved.assert_awaited_once()
