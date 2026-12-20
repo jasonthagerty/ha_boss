@@ -36,6 +36,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# How often the config entry monitor applies grace periods (well below any grace)
+CONFIG_ENTRY_CHECK_SECONDS = 30
+
 _ONE_DAY = 86400.0
 
 # Retry backoff for an entity discovery that failed at startup: first retry after
@@ -532,7 +535,7 @@ class HABossService:
         logger.info(f"Started {len(self._tasks)} background tasks")
 
     async def _periodic_config_entry_check(self) -> None:
-        """Every 30 s, alert on config entry problems past their grace period.
+        """Alert on config entry problems past their grace period, periodically.
 
         Skipped while the WebSocket is down: the entry states are frozen then, and
         Home Assistant is likely restarting. The reconnect resyncs them and opens a
@@ -548,7 +551,7 @@ class HABossService:
                 await monitor.check()
             return True
 
-        await self._run_periodic("config entry check", 30, run_once)
+        await self._run_periodic("config entry check", CONFIG_ENTRY_CHECK_SECONDS, run_once)
 
     async def _on_config_entry_problem(
         self, problem: ConfigEntryProblem, previous: ConfigEntryProblem | None

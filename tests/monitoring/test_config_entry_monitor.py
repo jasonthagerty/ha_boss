@@ -560,3 +560,58 @@ async def test_entry_left_not_loaded_ends_its_episode(monitor, callbacks) -> Non
     on_resolved.assert_not_awaited()
     await monitor.check(unloaded + NOT_LOADED_HOLD)
     on_resolved.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_events_arriving_while_an_alert_is_sent_are_safe(config) -> None:
+    """The WebSocket listener runs event handlers while check() awaits a notification."""
+    resolved: list[str] = []
+    monitor: ConfigEntryMonitor
+
+    async def on_problem(problem: ConfigEntryProblem, previous: ConfigEntryProblem | None) -> bool:
+        # Mid-send: e1 recovers, e3 starts failing, e2 disappears
+        monitor.handle_entries_event(
+            _snapshot(_entry("e1", state="loaded"), _entry("e3", state="setup_error"))
+        )
+        return True
+
+    async def on_resolved(problem: ConfigEntryProblem) -> None:
+        resolved.append(problem.entry_id)
+
+    monitor = ConfigEntryMonitor(config, on_problem=on_problem, on_resolved=on_resolved)
+    monitor.handle_entries_event(
+        _snapshot(_entry("e1", state="setup_error"), _entry("e2", state="setup_error"))
+    )
+    await monitor.check(_later(GRACE + timedelta(seconds=1)))
+
+    # The alert sent for e1 is dismissed in the same check, since e1 recovered
+    assert resolved == ["e1"]
+
+
+@pytest.mark.asyncio
+async def test_reset_during_a_resolve_is_safe(config) -> None:
+    monitor: ConfigEntryMonitor
+    resolved: list[str] = []
+
+    async def on_resolved(problem: ConfigEntryProblem) -> None:
+        resolved.append(problem.entry_id)
+        monitor.reset()
+
+    monitor = ConfigEntryMonitor(
+        config, on_problem=AsyncMock(return_value=True), on_resolved=on_resolved
+    )
+    monitor.handle_entries_event(
+        _snapshot(_entry("e1", state="setup_error"), _entry("e2", state="setup_error"))
+    )
+    await monitor.check(_later(GRACE + timedelta(seconds=1)))
+    monitor.handle_entries_event(_snapshot())
+    await monitor.check(_later(GRACE + timedelta(seconds=31)))
+    assert len(resolved) == 1
+
+
+def test_ignore_patterns_are_case_sensitive(config, callbacks) -> None:
+    on_problem, on_resolved = callbacks
+    config.monitoring.config_entries.ignore = ["HUE"]
+    monitor = ConfigEntryMonitor(config, on_problem=on_problem, on_resolved=on_resolved)
+    monitor.handle_entries_event(_snapshot(_entry(state="setup_error")))
+    assert "e1" in monitor._open

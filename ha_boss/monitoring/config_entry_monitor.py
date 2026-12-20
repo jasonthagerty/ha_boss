@@ -197,7 +197,13 @@ class ConfigEntryMonitor:
         if self._settle_until is not None and now < self._settle_until:
             return
 
-        for entry_id, problem in self._open.items():
+        # Snapshots: the awaits below let WebSocket events (which update _open) and
+        # reset() (which replaces these dicts) run in between.
+        for entry_id in list(self._open):
+            current = self._open.get(entry_id)
+            if current is None:  # Gone while an earlier alert was being sent
+                continue
+            problem = current
             if now - problem.since < self._grace_for(problem):
                 continue
             previous = self._reported.get(entry_id)
@@ -221,6 +227,8 @@ class ConfigEntryMonitor:
                     exc_info=True,
                 )
                 delivered = False
+            # Recorded even if the entry recovered during the await: the resolve pass
+            # below then dismisses what was just sent.
             self._alerted[entry_id] = problem
             if delivered:
                 self._reported[entry_id] = problem
@@ -232,7 +240,10 @@ class ConfigEntryMonitor:
                 )
 
         for entry_id in [e for e in self._alerted if e not in self._open]:
-            problem = self._alerted.pop(entry_id)
+            resolved = self._alerted.pop(entry_id, None)
+            if resolved is None:  # reset() ran during an earlier await
+                continue
+            problem = resolved
             self._reported.pop(entry_id, None)
             self._kind_change.pop(entry_id, None)
             logger.info(f"Config entry {problem.title} ({problem.domain}) recovered")
@@ -312,7 +323,7 @@ class ConfigEntryMonitor:
     def _is_ignored(self, entry_id: str, domain: str) -> bool:
         patterns = self.config.monitoring.config_entries.ignore
         return any(
-            fnmatch.fnmatch(domain, pattern) or fnmatch.fnmatch(entry_id, pattern)
+            fnmatch.fnmatchcase(domain, pattern) or fnmatch.fnmatchcase(entry_id, pattern)
             for pattern in patterns
         )
 
