@@ -40,7 +40,8 @@ healthcheck).
   (REST + a one-shot WS helper for manifests/entity-registry), types, exceptions.
 - `monitoring/` — `state_tracker` (in-memory cache, **scoped by discovery**),
   `health_monitor` (detects unavailable/unknown/stale + cloud-aware grace),
-  `websocket_client` (events + reload-triggered discovery refresh),
+  `websocket_client` (events + reload-triggered discovery refresh + config entry/flow
+  subscriptions), `config_entry_monitor` (integration failure/reauth alerts),
   `action_verifier`.
 - `discovery/` — `entity_discovery` (auto-discovery from automations/scenes/scripts),
   `integration_classifier` (entity → integration domain/config entry + `iot_class`
@@ -54,6 +55,9 @@ Flow: WebSocket → StateTracker (discovery-scoped) → HealthMonitor → (after
 NotificationEscalator → HA persistent notification + optional mobile push.
 `HealthIssue.is_cloud` (set by the classifier) makes the monitor use a longer grace
 and the escalator drop mobile push for cloud entities.
+Integrations: WebSocket `config_entries/subscribe` + `config_entries/flow/subscribe`
+→ ConfigEntryMonitor (failed states + reauth flows, checked every 30 s) → (after
+grace) NotificationEscalator. Both subscriptions resend a snapshot on reconnect.
 
 ## Development
 

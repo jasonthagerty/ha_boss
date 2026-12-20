@@ -264,6 +264,32 @@ class ActionVerificationConfig(ConfigSection):
     )
 
 
+class ConfigEntryMonitoringConfig(ConfigSection):
+    """Alerts for Home Assistant integrations (config entries) that fail or need reauth.
+
+    Watches every config entry, not only those behind auto-discovered entities: a
+    failed integration or expired credentials is worth knowing about either way.
+    Disabled entries and ignored discoveries are never flagged.
+    """
+
+    enabled: bool = Field(
+        default=True,
+        description="Alert when a config entry fails to set up or needs re-authentication",
+    )
+    grace_period_seconds: int = Field(
+        default=300,
+        description=(
+            "How long a config entry must stay failed (or in reauth) before alerting. "
+            "Cloud integrations use cloud_handling.grace_period_seconds instead, when set"
+        ),
+        ge=0,
+    )
+    ignore: list[str] = Field(
+        default_factory=list,
+        description="Integration domains or config entry IDs never to alert on (fnmatch)",
+    )
+
+
 class MonitoringConfig(RemovedKeysMixin, ConfigSection):
     """Entity monitoring configuration."""
 
@@ -379,6 +405,11 @@ class MonitoringConfig(RemovedKeysMixin, ConfigSection):
         description="Verify that service calls produce the expected entity state",
     )
 
+    # Integration (config entry) failure / reauth alerts
+    config_entries: ConfigEntryMonitoringConfig = Field(
+        default_factory=ConfigEntryMonitoringConfig,
+        description="Alerts for failed integrations (config entries) and reauth requests",
+    )
     # Cloud (internet-dependent) integration handling
     cloud_handling: CloudHandlingConfig = Field(
         default_factory=CloudHandlingConfig,

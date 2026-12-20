@@ -76,6 +76,7 @@ ha_boss/
 │   ├── monitoring/             # Entity monitoring
 │   │   ├── state_tracker.py   # Track entity states
 │   │   ├── health_monitor.py  # Health checks
+│   │   ├── config_entry_monitor.py # Integration failure / reauth alerts
 │   │   └── websocket_client.py # WebSocket connection manager
 │   ├── discovery/              # Scoping and classification
 │   │   ├── entity_discovery.py       # Auto-discovery from automations/scenes/scripts

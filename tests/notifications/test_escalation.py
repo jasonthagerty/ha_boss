@@ -265,3 +265,165 @@ async def test_notify_connection_error_no_error_message(escalator, mock_ha_clien
     await escalator.notify_connection_error()
 
     mock_ha_client.create_persistent_notification.assert_called_once()
+
+
+def _entry_problem(**overrides):
+    from ha_boss.core.types import ConfigEntryProblem
+
+    fields = {
+        "entry_id": "01ABC",
+        "domain": "hue",
+        "title": "Hue Bridge",
+        "kind": "reauth",
+        "reason": None,
+        "since": datetime.now(UTC) - timedelta(minutes=6),
+        "is_cloud": False,
+    }
+    fields.update(overrides)
+    return ConfigEntryProblem(**fields)
+
+
+@pytest.mark.asyncio
+async def test_notify_config_entry_problem_creates_persistent_notification(
+    issue_detect_config, mock_ha_client
+):
+    """Replaces any earlier alert for the entry, then sends one keyed by entry id."""
+    escalator = NotificationEscalator(
+        issue_detect_config, NotificationManager(issue_detect_config, mock_ha_client)
+    )
+    assert await escalator.notify_config_entry_problem(_entry_problem(reason="Token expired"))
+
+    mock_ha_client.call_service.assert_not_awaited()
+    kwargs = mock_ha_client.create_persistent_notification.await_args.kwargs
+    assert kwargs["notification_id"] == "haboss_integration_problem_01ABC"
+    assert kwargs["title"] == "🛑 Hue Bridge needs re-authentication"
+    assert "Token expired" in kwargs["message"]
+    assert "/config/integrations/integration/hue?config_entry=01ABC" in kwargs["message"]
+
+
+@pytest.mark.asyncio
+async def test_notify_config_entry_problem_cloud_suppresses_mobile(
+    issue_detect_config, mock_ha_client
+):
+    from ha_boss.notifications import NotificationChannel, NotificationSeverity
+
+    escalator = NotificationEscalator(
+        issue_detect_config, NotificationManager(issue_detect_config, mock_ha_client)
+    )
+    escalator.notification_manager.notify = AsyncMock()
+
+    await escalator.notify_config_entry_problem(_entry_problem(kind="setup_retry", is_cloud=True))
+    context = escalator.notification_manager.notify.call_args.args[0]
+    channels = escalator.notification_manager.notify.call_args.kwargs["channels"]
+    assert NotificationChannel.MOBILE not in channels
+    assert context.severity == NotificationSeverity.WARNING
+
+    await escalator.notify_config_entry_problem(_entry_problem(kind="setup_error"))
+    assert escalator.notification_manager.notify.call_args.kwargs["channels"] is None
+
+
+@pytest.mark.asyncio
+async def test_notify_config_entry_problem_respects_on_issue_detected(mock_ha_client):
+    config = Config(
+        home_assistant=HomeAssistantConfig(url="http://ha:8123", token="t"),
+        notifications=NotificationsConfig(on_issue_detected=False),
+        mode="production",
+    )
+    escalator = NotificationEscalator(config, NotificationManager(config, mock_ha_client))
+    await escalator.notify_config_entry_problem(_entry_problem())
+    mock_ha_client.create_persistent_notification.assert_not_awaited()
+    mock_ha_client.call_service.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_dismiss_config_entry_problem(issue_detect_config, mock_ha_client):
+    escalator = NotificationEscalator(
+        issue_detect_config, NotificationManager(issue_detect_config, mock_ha_client)
+    )
+    await escalator.dismiss_config_entry_problem(_entry_problem(kind="setup_error"))
+    mock_ha_client.call_service.assert_awaited_once_with(
+        "persistent_notification",
+        "dismiss",
+        {"notification_id": "haboss_integration_problem_01ABC"},
+    )
+
+
+def _push_config(services=("notify.mobile_app_phone",)):
+    return Config(
+        home_assistant=HomeAssistantConfig(url="http://ha:8123", token="t"),
+        notifications=NotificationsConfig(
+            on_issue_detected=True, mobile_push_services=list(services)
+        ),
+        mode="production",
+    )
+
+
+def _pushes(mock_ha_client) -> int:
+    return sum(1 for c in mock_ha_client.call_service.await_args_list if c.args[0] == "notify")
+
+
+@pytest.mark.asyncio
+async def test_config_entry_alert_reports_failed_delivery_and_retries_only_failed_channel(
+    mock_ha_client,
+):
+    """HA unreachable: not delivered. The retry resends HA only; the push went once."""
+    config = _push_config()
+    escalator = NotificationEscalator(config, NotificationManager(config, mock_ha_client))
+    mock_ha_client.create_persistent_notification.side_effect = [RuntimeError("HA down"), None]
+    problem = _entry_problem(kind="setup_error")
+
+    assert await escalator.notify_config_entry_problem(problem) is False
+    assert await escalator.notify_config_entry_problem(problem) is True
+
+    assert mock_ha_client.create_persistent_notification.await_count == 2
+    assert _pushes(mock_ha_client) == 1
+
+
+@pytest.mark.asyncio
+async def test_config_entry_alert_counts_as_delivered_when_only_push_fails(mock_ha_client):
+    """Mobile push is best-effort: a broken notify service must not keep it pending."""
+    config = _push_config()
+    escalator = NotificationEscalator(config, NotificationManager(config, mock_ha_client))
+    mock_ha_client.call_service.side_effect = RuntimeError("notify service missing")
+
+    assert await escalator.notify_config_entry_problem(_entry_problem()) is True
+    mock_ha_client.create_persistent_notification.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_config_entry_alert_replace_dismisses_and_pushes_again(mock_ha_client):
+    """A kind change (replace=True) clears the old alert so the new one shows and pushes."""
+    config = _push_config()
+    escalator = NotificationEscalator(config, NotificationManager(config, mock_ha_client))
+
+    await escalator.notify_config_entry_problem(_entry_problem(kind="setup_retry"))
+    await escalator.notify_config_entry_problem(_entry_problem(kind="reauth"), replace=True)
+
+    mock_ha_client.call_service.assert_any_await(
+        "persistent_notification",
+        "dismiss",
+        {"notification_id": "haboss_integration_problem_01ABC"},
+    )
+    assert mock_ha_client.create_persistent_notification.await_count == 2
+    assert _pushes(mock_ha_client) == 2
+    last = mock_ha_client.create_persistent_notification.await_args.kwargs
+    assert last["title"] == "🛑 Hue Bridge needs re-authentication"
+
+
+@pytest.mark.asyncio
+async def test_kind_change_while_ha_unreachable_still_updates_the_text(mock_ha_client):
+    """A failed replace must not leave the old alert's text up for the rest of the episode."""
+    config = _push_config(services=())
+    escalator = NotificationEscalator(config, NotificationManager(config, mock_ha_client))
+    await escalator.notify_config_entry_problem(_entry_problem(kind="setup_retry"))
+
+    mock_ha_client.call_service.side_effect = RuntimeError("HA down")
+    mock_ha_client.create_persistent_notification.side_effect = RuntimeError("HA down")
+    reauth = _entry_problem(kind="reauth")
+    assert await escalator.notify_config_entry_problem(reauth, replace=True) is False
+
+    mock_ha_client.call_service.side_effect = None
+    mock_ha_client.create_persistent_notification.side_effect = None
+    assert await escalator.notify_config_entry_problem(reauth) is True
+    last = mock_ha_client.create_persistent_notification.await_args.kwargs
+    assert last["title"] == "🛑 Hue Bridge needs re-authentication"

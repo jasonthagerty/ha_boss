@@ -190,3 +190,18 @@ async def test_registry_failure_propagates() -> None:
     with pytest.raises(RuntimeError):
         await classifier.refresh()
     assert classifier.integration_url_for("light.kitchen") is None
+
+
+@pytest.mark.asyncio
+async def test_is_cloud_domain() -> None:
+    classifier = _make_classifier(manifests=_MANIFESTS, registry=_REGISTRY)
+    await classifier.refresh()
+    assert classifier.is_cloud_domain("plex") is True
+    assert classifier.is_cloud_domain("hue") is False
+    assert classifier.is_cloud_domain("unknown_domain") is False
+
+    disabled = _make_classifier(
+        manifests=_MANIFESTS, registry=_REGISTRY, config=_config(enabled=False)
+    )
+    await disabled.refresh()
+    assert disabled.is_cloud_domain("plex") is False

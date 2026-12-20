@@ -151,6 +151,22 @@ Entity monitoring configuration for state tracking and health checks.
 | `stale_threshold_seconds` | integer | `3600` | ≥ 0 | Seconds without a state change before a `stale_entities` match is stale |
 | `snapshot_interval_seconds` | integer | `300` | ≥ 60 | REST API snapshot interval for validation |
 
+**Integration (config entry) alerts** (`monitoring.config_entries`): alert when a
+Home Assistant integration fails or needs re-authentication. Covers every config
+entry, not only those behind auto-discovered entities. Disabled entries and ignored
+discoveries are never flagged. Needs an admin token (the commands used are admin-only;
+with a non-admin token HA Boss logs a warning and carries on without these alerts).
+
+| Setting | Type | Default | Range | Description |
+|---------|------|---------|-------|-------------|
+| `enabled` | boolean | `true` | - | Alert on config entries in `setup_error`, `setup_retry`, `migration_error` or `failed_unload`, or with a reauth request open |
+| `grace_period_seconds` | integer | `300` | ≥ 0 | How long the problem must last before alerting. A cloud integration's setup failure uses `cloud_handling.grace_period_seconds` instead (when set) and follows `cloud_handling.suppress_mobile_push`; a reauth request always uses this grace and always pushes |
+| `ignore` | list[string] | `[]` | glob patterns | Integration domains or config entry IDs never to alert on |
+
+One alert per config entry: a reauth request wins over a failed state, the alert is
+replaced if the problem changes (e.g. retrying setup → needs re-authentication), and
+it is cleared, without a recovery notification, once the entry is healthy again.
+
 **Default Exclusions**:
 ```yaml
 monitoring:

@@ -13,6 +13,7 @@ class NotificationType(StrEnum):
     ISSUE_DETECTED = "issue_detected"
     ACTION_VERIFICATION_FAILED = "action_verification_failed"
     SELF_CHECK = "self_check"
+    INTEGRATION_PROBLEM = "integration_problem"
 
 
 class NotificationSeverity(StrEnum):
@@ -331,6 +332,62 @@ class SelfCheckTemplate(NotificationTemplate):
         return title, message
 
 
+# Config entry problem kind -> title phrasing
+_INTEGRATION_PHRASING: dict[str, str] = {
+    "reauth": "needs re-authentication",
+    "setup_error": "failed to set up",
+    "setup_retry": "isn't ready (retrying setup)",
+    "migration_error": "failed to migrate its configuration",
+    "failed_unload": "failed to unload",
+}
+
+
+class IntegrationProblemTemplate(NotificationTemplate):
+    """Template for a Home Assistant integration (config entry) that failed or needs reauth.
+
+    Expects ``context.integration_name`` (entry title), ``context.issue_type`` (the
+    problem kind) and in ``context.extra``: ``domain``, ``integration_url`` and
+    optionally ``reason``.
+    """
+
+    @staticmethod
+    def render(context: NotificationContext) -> tuple[str, str]:
+        """Render an integration-problem notification.
+
+        Args:
+            context: Notification context
+
+        Returns:
+            Tuple of (title, message)
+        """
+        extra = context.extra or {}
+        domain = extra.get("domain", "")
+        name = context.integration_name or domain or "Integration"
+        kind = context.issue_type or "setup_error"
+        phrasing = _INTEGRATION_PHRASING.get(kind, f"has a problem ({kind})")
+        title = f"{severity_emoji(context.severity)} {name} {phrasing}".strip()
+
+        lines = [f"**{name}** (`{domain}` integration)"]
+        status = f"Status: **{kind}**"
+        if context.detected_at:
+            status += f" since {IntegrationProblemTemplate.format_time_ago(context.detected_at)}"
+        lines.append(status + ".")
+        if extra.get("reason"):
+            lines.append(f"Reason: {extra['reason']}")
+        if kind == "reauth":
+            lines.extend(["", "Its credentials stopped working; sign in again to restore it."])
+
+        integration_url = extra.get("integration_url")
+        if integration_url:
+            action = "re-authenticate" if kind == "reauth" else "see details"
+            lines.extend(
+                ["", f"[Open integration in Home Assistant]({integration_url}) to {action}"]
+            )
+
+        lines.extend(["", "Long-press this notification to acknowledge it."])
+        return title, "\n".join(lines)
+
+
 class TemplateRegistry:
     """Registry for mapping notification types to templates."""
 
@@ -339,6 +396,7 @@ class TemplateRegistry:
         NotificationType.ISSUE_DETECTED: IssueDetectedTemplate,
         NotificationType.ACTION_VERIFICATION_FAILED: ActionVerificationFailedTemplate,
         NotificationType.SELF_CHECK: SelfCheckTemplate,
+        NotificationType.INTEGRATION_PROBLEM: IntegrationProblemTemplate,
     }
 
     @classmethod

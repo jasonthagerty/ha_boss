@@ -4,8 +4,13 @@ This module contains common data types used across multiple components
 to avoid circular dependencies.
 """
 
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
+from urllib.parse import quote
+
+# ConfigEntryProblem.kind for an entry whose credentials need renewing
+REAUTH = "reauth"
 
 
 class HealthIssue:
@@ -46,4 +51,37 @@ class HealthIssue:
             f"HealthIssue(entity_id={self.entity_id!r}, "
             f"issue_type={self.issue_type!r}, "
             f"detected_at={self.detected_at!r})"
+        )
+
+
+@dataclass(frozen=True)
+class ConfigEntryProblem:
+    """A Home Assistant config entry (integration) that failed or needs re-authentication.
+
+    Attributes:
+        entry_id: Config entry ID
+        domain: Integration domain (e.g. ``"hue"``)
+        title: Config entry title shown in Home Assistant
+        kind: :data:`REAUTH`, or the failed config entry state (``setup_error``,
+            ``setup_retry``, ``migration_error``, ``failed_unload``)
+        reason: Home Assistant's reason for the failure, if it gave one
+        since: When HA Boss first saw the entry in trouble (this episode)
+        is_cloud: Setup failure of a cloud (internet-dependent) integration; never
+            True for reauth, which the user can always fix
+    """
+
+    entry_id: str
+    domain: str
+    title: str
+    kind: str
+    reason: str | None
+    since: datetime
+    is_cloud: bool = False
+
+    @property
+    def integration_url(self) -> str:
+        """Relative HA frontend URL of the integration page with this entry highlighted."""
+        return (
+            f"/config/integrations/integration/{quote(self.domain, safe='')}"
+            f"?config_entry={quote(self.entry_id, safe='')}"
         )

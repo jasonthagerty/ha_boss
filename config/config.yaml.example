@@ -113,6 +113,16 @@ monitoring:
     suppress_mobile_push: true
     grace_period_seconds: 900   # longer grace for cloud entities (null = use default)
 
+  # Integration (config entry) alerts: a failed setup (setup_error, setup_retry,
+  # migration_error, failed_unload) or a re-authentication request. Covers every
+  # integration; disabled entries and ignored discoveries are skipped. Needs an
+  # admin token. Cloud integrations' setup failures use the cloud grace above and
+  # follow cloud_handling.suppress_mobile_push; reauth requests always push.
+  config_entries:
+    enabled: true
+    grace_period_seconds: 300
+    ignore: []                  # integration domains or config entry IDs (fnmatch)
+
 notifications:
   # Alert when a monitored entity goes unavailable/unknown or stale (after its
   # grace period). This is HA Boss's main job — leave it on.
