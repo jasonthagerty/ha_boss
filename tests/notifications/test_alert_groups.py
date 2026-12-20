@@ -449,3 +449,17 @@ async def test_alert_stays_known_when_its_dismiss_is_interrupted(grouper, ha_cli
     ha_client.call_service.side_effect = None
     await _flush(grouper, T0 + timedelta(minutes=2))  # e.g. the final flush at shutdown
     assert _dismissed(ha_client)[-1] == "haboss_issue_detected_sensor_freezer"
+
+
+@pytest.mark.asyncio
+async def test_failed_dismiss_is_retried(grouper, ha_client) -> None:
+    grouper.add(_issue("sensor.freezer"))
+    await _flush(grouper)
+    grouper.remove("sensor.freezer")
+    ha_client.call_service.side_effect = [RuntimeError("HA down"), None]
+    await _flush(grouper, T0 + timedelta(minutes=1))
+    await _flush(grouper, T0 + timedelta(minutes=2))
+    await _flush(grouper, T0 + timedelta(minutes=3))  # done: nothing more to dismiss
+
+    dismiss_calls = [c for c in ha_client.call_service.await_args_list if c.args[1] == "dismiss"]
+    assert len(dismiss_calls) == 2

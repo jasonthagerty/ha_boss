@@ -760,3 +760,12 @@ class TestGroupingSupport:
             "message": "clear_notification",
             "data": {"tag": "haboss_issue_detected_device_d1"},
         }
+
+
+@pytest.mark.asyncio
+async def test_dismiss_reports_whether_home_assistant_accepted_it(
+    notification_manager: NotificationManager, mock_ha_client: AsyncMock
+) -> None:
+    assert await notification_manager.dismiss("haboss_x") is True
+    mock_ha_client.call_service.side_effect = RuntimeError("HA down")
+    assert await notification_manager.dismiss("haboss_x") is False

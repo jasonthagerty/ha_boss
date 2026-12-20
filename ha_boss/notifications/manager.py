@@ -168,12 +168,15 @@ class NotificationManager:
         self,
         notification_id: str,
         channel: NotificationChannel = NotificationChannel.HOME_ASSISTANT,
-    ) -> None:
+    ) -> bool:
         """Dismiss a previous notification.
 
         Args:
             notification_id: Notification ID to dismiss
             channel: Channel to dismiss from (only HA supported)
+
+        Returns:
+            False if Home Assistant failed the dismiss (worth retrying), else True
         """
         # Re-arm both channels for this id (a push can't be recalled, but a future
         # recurrence should alert again). Done regardless of the HA dismiss outcome:
@@ -184,15 +187,15 @@ class NotificationManager:
 
         if channel != NotificationChannel.HOME_ASSISTANT:
             logger.debug(f"Dismiss not supported for channel: {channel}")
-            return
+            return True
 
         if self.ha_client is None:
             logger.warning("Cannot dismiss notification: ha_client is None")
-            return
+            return True
 
         if self.config.is_dry_run:
             logger.info(f"[DRY RUN] Would dismiss notification: {notification_id}")
-            return
+            return True
 
         try:
             await self.ha_client.call_service(
@@ -201,9 +204,11 @@ class NotificationManager:
                 {"notification_id": notification_id},
             )
             logger.debug(f"Dismissed notification: {notification_id}")
+            return True
 
         except Exception as e:
             logger.warning(f"Failed to dismiss notification {notification_id}: {e}")
+            return False
 
     async def _send_to_home_assistant(
         self,

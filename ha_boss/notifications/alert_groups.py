@@ -124,9 +124,10 @@ class AlertGrouper:
         moved: list[str] = []
         for key in [k for k in self._shown if k not in planned]:
             gone = self._shown[key]
-            await self.notification_manager.dismiss(gone.notification_id)
-            # Forgotten only once dismissed: if shutdown cancels the dismiss, the final
-            # flush still knows the alert is up
+            if not await self.notification_manager.dismiss(gone.notification_id):
+                continue  # Home Assistant failed it: retried at the next flush
+            # Forgotten only once dismissed: if the dismiss fails, or shutdown cancels
+            # it, the next (or final) flush still knows the alert is up
             self._shown.pop(key, None)
             self._unsynced.discard(key)
             if any(entity_id in self._issues for entity_id in gone.members):
