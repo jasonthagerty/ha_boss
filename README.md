@@ -19,6 +19,9 @@ container, has no web UI, and makes no changes to your Home Assistant.
   persistent notification and, optionally, a mobile push. Each alert links to the
   affected integration's page in Home Assistant (⋮ → Health shows details on HA
   2026.12+). `/config` pages are admin-only, so the link needs an admin HA user.
+- **🗂️ Grouped alerts** — one alert per device, rolled up to one per integration when
+  several of its devices fail at once (e.g. an MQTT broker or hub going down), updated
+  in place as entities fail and recover (`notifications.grouping`).
 - **🧩 Integration failures & reauth** — alerts when a Home Assistant integration
   (config entry) fails to set up, keeps retrying, or needs you to sign in again,
   with a link straight to it. Watches every integration, not only the ones your

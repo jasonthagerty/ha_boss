@@ -370,3 +370,58 @@ def test_integration_problem_template_reauth() -> None:
     assert "sign in again" in message
     assert "to re-authenticate" in message
     assert "Reason:" not in message
+
+
+def test_issue_group_template_lists_members_and_truncates() -> None:
+    from ha_boss.notifications.templates import (
+        IssueGroupTemplate,
+        NotificationContext,
+        NotificationSeverity,
+        NotificationType,
+    )
+
+    members = [
+        {"entity_id": f"light.hexa_{n:02d}", "name": f"Hexa {n:02d}", "issue_type": "unavailable"}
+        for n in range(12)
+    ]
+    members[0]["issue_type"] = "unknown"
+    context = NotificationContext(
+        notification_type=NotificationType.ISSUE_GROUP,
+        severity=NotificationSeverity.WARNING,
+        extra={
+            "group": "device",
+            "name": "Glide Hexa",
+            "members": members,
+            "integration_url": "/config/devices/device/d1",
+            "link_label": "Open device in Home Assistant",
+        },
+    )
+    title, message = IssueGroupTemplate.render(context)
+    assert title == "⚠️ Glide Hexa: 12 entities unhealthy"
+    assert "- **Hexa 00** (`light.hexa_00`): unknown" in message
+    assert "light.hexa_09" in message and "light.hexa_10" not in message
+    assert "…and 2 more" in message
+    assert "[Open device in Home Assistant](/config/devices/device/d1)" in message
+
+
+def test_issue_group_template_integration_with_one_device() -> None:
+    from ha_boss.notifications.templates import (
+        IssueGroupTemplate,
+        NotificationContext,
+        NotificationSeverity,
+        NotificationType,
+    )
+
+    members = [
+        {"entity_id": f"light.h{n}", "name": f"H{n}", "issue_type": "stale", "device": "Hexa"}
+        for n in range(2)
+    ]
+    context = NotificationContext(
+        notification_type=NotificationType.ISSUE_GROUP,
+        severity=NotificationSeverity.WARNING,
+        extra={"group": "integration", "name": "core-mosquitto", "members": members},
+    )
+    title, message = IssueGroupTemplate.render(context)
+    assert title == "⚠️ core-mosquitto: 2 entities unhealthy"
+    assert "- Hexa — **H1** (`light.h1`): stale" in message
+    assert "](" not in message  # no link without a URL

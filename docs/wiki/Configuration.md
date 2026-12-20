@@ -230,6 +230,20 @@ Notification delivery configuration for alerts.
 |---------|------|---------|-------------|
 | `on_issue_detected` | boolean | `true` | Notify when a monitored entity goes unavailable, unknown, or stale |
 | `mobile_push_services` | list[string] | `[]` | `notify` services (e.g. `notify.mobile_app_your_phone`) to also send mobile push alerts to; empty = disabled |
+| `grouping.enabled` | boolean | `true` | One alert per device for its unhealthy entities, rolled up per integration (below); `false` = one alert per entity |
+| `grouping.integration_min_devices` | integer (≥2) | `3` | Roll a config entry's alerts up into one once this many of its devices (or device-less entities) are unhealthy at the same time |
+
+Grouped alerts are updated in place as entities join or recover, and dismissed once
+all have recovered. An alert pushes to mobile when it first appears, and again only
+when new entities join it 30 minutes or more after its last push; other updates go to
+the Home Assistant notification only. An integration alert stays one alert until all
+its entities recover (it doesn't split back into device alerts). A group made only of
+cloud entities follows `cloud_handling.suppress_mobile_push` (a local entity joining it
+later still pushes). After the grace period an alert waits until no entity alert has
+changed for 5 seconds (at most about 35 seconds; checked every 5 seconds), so entities that
+fail together arrive as one alert. An alert acknowledged on the phone stays gone until a
+new entity joins it; one dismissed in the Home Assistant UI comes back (without a push)
+the next time its entities change.
 
 **Example**:
 ```yaml
@@ -237,6 +251,9 @@ notifications:
   on_issue_detected: true
   mobile_push_services:
     - "notify.mobile_app_your_phone"
+  grouping:
+    enabled: true
+    integration_min_devices: 3
 ```
 
 **Environment Variables**:

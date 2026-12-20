@@ -413,6 +413,14 @@ class HealthMonitor:
             friendly_name=entity_state.attributes.get("friendly_name"),
             integration_url=self._integration_url(entity_id),
         )
+        classifier = self.integration_classifier
+        if classifier is not None:
+            device = classifier.device_for(entity_id)
+            if device is not None:
+                issue.device_id, issue.device_name = device
+            entry = classifier.config_entry_for(entity_id)
+            if entry is not None:
+                issue.config_entry_id, issue.integration_title = entry
 
         # Persist to database. Best effort: _persist_health_event logs a failure, and
         # the alert must go out regardless.

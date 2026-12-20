@@ -83,6 +83,7 @@ ha_boss/
 │   │   └── integration_classifier.py # Entity→integration + cloud vs local (iot_class)
 │   ├── notifications/          # Notification system
 │   │   ├── manager.py         # Notification routing
+│   │   ├── alert_groups.py    # Groups entity alerts by device / integration
 │   │   ├── escalation.py      # Notification escalation
 │   │   └── templates.py       # Message templates
 │   ├── service/                # Orchestration (HABossService)

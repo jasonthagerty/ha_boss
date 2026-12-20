@@ -76,7 +76,7 @@ async def test_notify_issue_detected_cloud_suppresses_mobile(issue_detect_config
 
     nm = NotificationManager(issue_detect_config, mock_ha_client)
     escalator = NotificationEscalator(issue_detect_config, nm)
-    escalator.notification_manager.notify = AsyncMock()
+    escalator.notification_manager.notify = AsyncMock(return_value=set())
 
     issue = HealthIssue(
         entity_id="media_player.lg_webos_tv",
@@ -85,9 +85,9 @@ async def test_notify_issue_detected_cloud_suppresses_mobile(issue_detect_config
         is_cloud=True,
     )
     await escalator.notify_issue_detected(issue)
+    await escalator.flush_issue_alerts(force=True)
 
     channels = escalator.notification_manager.notify.call_args.kwargs.get("channels")
-    assert channels is not None
     assert NotificationChannel.MOBILE not in channels
     assert NotificationChannel.HOME_ASSISTANT in channels
 
@@ -97,7 +97,7 @@ async def test_notify_issue_detected_passes_integration_url(issue_detect_config,
     """The issue's integration URL reaches the notification context; absent → no extra."""
     nm = NotificationManager(issue_detect_config, mock_ha_client)
     escalator = NotificationEscalator(issue_detect_config, nm)
-    escalator.notification_manager.notify = AsyncMock()
+    escalator.notification_manager.notify = AsyncMock(return_value=set())
     url = "/config/integrations/integration/hue?config_entry=abc"
 
     await escalator.notify_issue_detected(
@@ -108,6 +108,7 @@ async def test_notify_issue_detected_passes_integration_url(issue_detect_config,
             integration_url=url,
         )
     )
+    await escalator.flush_issue_alerts(force=True)
     assert escalator.notification_manager.notify.call_args.args[0].extra == {"integration_url": url}
 
     await escalator.notify_issue_detected(
@@ -115,17 +116,18 @@ async def test_notify_issue_detected_passes_integration_url(issue_detect_config,
             entity_id="light.other", issue_type="unavailable", detected_at=datetime.now(UTC)
         )
     )
+    await escalator.flush_issue_alerts(force=True)
     assert escalator.notification_manager.notify.call_args.args[0].extra is None
 
 
 @pytest.mark.asyncio
-async def test_notify_issue_detected_noncloud_uses_default_routing(
-    issue_detect_config, mock_ha_client
-):
-    """A non-cloud entity uses default severity routing (channels=None → mobile allowed)."""
+async def test_notify_issue_detected_noncloud_pushes(issue_detect_config, mock_ha_client):
+    """A non-cloud entity's alert goes to every channel, mobile included."""
+    from ha_boss.notifications import NotificationChannel
+
     nm = NotificationManager(issue_detect_config, mock_ha_client)
     escalator = NotificationEscalator(issue_detect_config, nm)
-    escalator.notification_manager.notify = AsyncMock()
+    escalator.notification_manager.notify = AsyncMock(return_value=set())
 
     issue = HealthIssue(
         entity_id="binary_sensor.back_patio_motion",
@@ -134,19 +136,23 @@ async def test_notify_issue_detected_noncloud_uses_default_routing(
         is_cloud=False,
     )
     await escalator.notify_issue_detected(issue)
+    await escalator.flush_issue_alerts(force=True)
 
-    assert escalator.notification_manager.notify.call_args.kwargs.get("channels") is None
+    channels = escalator.notification_manager.notify.call_args.kwargs.get("channels")
+    assert NotificationChannel.MOBILE in channels
 
 
 @pytest.mark.asyncio
 async def test_notify_issue_detected_cloud_keeps_mobile_when_not_suppressed(
     issue_detect_config, mock_ha_client
 ):
-    """If suppress_mobile_push is off, cloud entities use default routing."""
+    """If suppress_mobile_push is off, cloud entities push like any other."""
+    from ha_boss.notifications import NotificationChannel
+
     issue_detect_config.monitoring.cloud_handling.suppress_mobile_push = False
     nm = NotificationManager(issue_detect_config, mock_ha_client)
     escalator = NotificationEscalator(issue_detect_config, nm)
-    escalator.notification_manager.notify = AsyncMock()
+    escalator.notification_manager.notify = AsyncMock(return_value=set())
 
     issue = HealthIssue(
         entity_id="media_player.lg_webos_tv",
@@ -155,8 +161,10 @@ async def test_notify_issue_detected_cloud_keeps_mobile_when_not_suppressed(
         is_cloud=True,
     )
     await escalator.notify_issue_detected(issue)
+    await escalator.flush_issue_alerts(force=True)
 
-    assert escalator.notification_manager.notify.call_args.kwargs.get("channels") is None
+    channels = escalator.notification_manager.notify.call_args.kwargs.get("channels")
+    assert NotificationChannel.MOBILE in channels
 
 
 @pytest.mark.asyncio
@@ -181,14 +189,17 @@ async def test_uses_shared_notification_manager(mock_config, mock_ha_client):
 async def test_notify_issue_detected_enabled(
     issue_detect_config, sample_health_issue, mock_ha_client
 ):
-    """Test issue-detected notification is sent when enabled."""
+    """The alert is queued, then sent by the next flush."""
     nm = NotificationManager(issue_detect_config, mock_ha_client)
     escalator = NotificationEscalator(issue_detect_config, nm)
 
     await escalator.notify_issue_detected(sample_health_issue)
+    mock_ha_client.create_persistent_notification.assert_not_called()
+    await escalator.flush_issue_alerts(force=True)
 
     mock_ha_client.create_persistent_notification.assert_called_once()
     call_args = mock_ha_client.create_persistent_notification.call_args
+    assert call_args.kwargs["notification_id"] == "haboss_issue_detected_sensor_test_sensor"
     assert "unavailable" in call_args.kwargs["title"]
     assert "sensor.test_sensor" in call_args.kwargs["message"]
     assert "unavailable" in call_args.kwargs["message"]
@@ -214,10 +225,18 @@ async def test_notify_issue_detected_disabled(mock_ha_client, sample_health_issu
 
 @pytest.mark.asyncio
 async def test_dismiss_issue_detected_clears_without_recovery_notification(
-    escalator, mock_ha_client
+    issue_detect_config, sample_health_issue, mock_ha_client
 ):
     """dismiss_issue_detected clears the issue-detected alert but sends NO recovery notification."""
+    escalator = NotificationEscalator(
+        issue_detect_config, NotificationManager(issue_detect_config, mock_ha_client)
+    )
+    await escalator.notify_issue_detected(sample_health_issue)
+    await escalator.flush_issue_alerts(force=True)
+    mock_ha_client.create_persistent_notification.reset_mock()
+
     await escalator.dismiss_issue_detected("sensor.test_sensor")
+    await escalator.flush_issue_alerts(force=True)
 
     dismissed_ids = [
         call.args[2]["notification_id"]

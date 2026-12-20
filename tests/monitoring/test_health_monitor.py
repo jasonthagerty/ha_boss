@@ -383,6 +383,8 @@ class TestHealthMonitorCloud:
         classifier = MagicMock(spec=IntegrationClassifier)
         classifier.is_cloud.side_effect = lambda eid: eid in cloud_ids
         classifier.integration_url_for.return_value = None
+        classifier.device_for.return_value = None
+        classifier.config_entry_for.return_value = None
         return HealthMonitor(
             mock_config,
             mock_database,
@@ -477,6 +479,8 @@ class TestHealthMonitorIntegrationUrl:
     ) -> HealthMonitor:
         classifier = MagicMock(spec=IntegrationClassifier)
         classifier.is_cloud.return_value = False
+        classifier.device_for.return_value = None
+        classifier.config_entry_for.return_value = None
         classifier.integration_url_for.side_effect = lambda eid: (
             self._URL if eid == "light.kitchen" else None
         )
@@ -1495,3 +1499,35 @@ async def test_stop_propagates_its_own_cancellation(health_monitor: HealthMonito
     await asyncio.gather(stopper, return_exceptions=True)
 
     assert stopper.cancelled()
+
+
+class TestHealthMonitorGroupingFields:
+    """The reported issue carries the device and config entry used to group alerts."""
+
+    @pytest.mark.asyncio
+    async def test_reported_issue_carries_device_and_config_entry(
+        self, mock_config, mock_database, mock_state_tracker
+    ) -> None:
+        classifier = MagicMock(spec=IntegrationClassifier)
+        classifier.is_cloud.return_value = False
+        classifier.integration_url_for.return_value = None
+        classifier.device_for.return_value = ("d1", "Glide Hexa")
+        classifier.config_entry_for.return_value = ("e1", "core-mosquitto")
+        monitor = HealthMonitor(
+            mock_config, mock_database, mock_state_tracker, integration_classifier=classifier
+        )
+        callback = AsyncMock()
+        monitor.on_issue_detected = callback
+        monitor._issue_tracker["light.hexa"] = (
+            "unavailable",
+            datetime.now(UTC) - timedelta(minutes=20),
+        )
+        entity_state = EntityState(
+            entity_id="light.hexa", state="unavailable", last_updated=datetime.now(UTC)
+        )
+        with patch.object(monitor, "_persist_health_event", new_callable=AsyncMock):
+            await monitor._handle_detected_issue(entity_state, "unavailable")
+
+        issue = callback.call_args.args[0]
+        assert (issue.device_id, issue.device_name) == ("d1", "Glide Hexa")
+        assert (issue.config_entry_id, issue.integration_title) == ("e1", "core-mosquitto")

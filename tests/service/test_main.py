@@ -1796,3 +1796,55 @@ class TestConfigEntryAlerts:
         service.config_entry_monitor = None
         with patch("ha_boss.service.main.asyncio.sleep", new=AsyncMock()):
             await asyncio.wait_for(service._periodic_config_entry_check(), timeout=5)
+
+
+class TestIssueAlertFlush:
+    """Queued entity alerts are sent by a periodic flush (grouped)."""
+
+    @pytest.mark.asyncio
+    async def test_periodic_flush_sends_queued_alerts(self, service: HABossService) -> None:
+        service.escalation_manager = AsyncMock()
+        sleeps = 0
+
+        async def fake_sleep(_seconds: float) -> None:
+            nonlocal sleeps
+            sleeps += 1
+            if sleeps == 2:
+                service._shutdown_event.set()
+
+        with patch("ha_boss.service.main.asyncio.sleep", new=fake_sleep):
+            await asyncio.wait_for(service._periodic_issue_alert_flush(), timeout=5)
+
+        service.escalation_manager.flush_issue_alerts.assert_awaited()
+
+    @pytest.mark.asyncio
+    async def test_periodic_flush_stops_without_an_escalator(self, service: HABossService) -> None:
+        service.escalation_manager = None
+        with patch("ha_boss.service.main.asyncio.sleep", new=AsyncMock()):
+            await asyncio.wait_for(service._periodic_issue_alert_flush(), timeout=5)
+
+
+class TestShutdownFlush:
+    """Shutdown sends the entity alerts still queued."""
+
+    @pytest.mark.asyncio
+    async def test_stop_flushes_queued_alerts_before_closing_the_client(
+        self, service: HABossService
+    ) -> None:
+        calls: list[str] = []
+        service.escalation_manager = AsyncMock()
+        service.escalation_manager.flush_issue_alerts.side_effect = lambda **kw: calls.append(
+            f"flush force={kw.get('force')}"
+        )
+        service.ha_client = AsyncMock()
+        service.ha_client.close.side_effect = lambda: calls.append("close")
+        await service._stop_components()
+        assert calls == ["flush force=True", "close"]
+
+    @pytest.mark.asyncio
+    async def test_failed_final_flush_does_not_stop_shutdown(self, service: HABossService) -> None:
+        service.escalation_manager = AsyncMock()
+        service.escalation_manager.flush_issue_alerts.side_effect = RuntimeError("HA down")
+        service.ha_client = AsyncMock()
+        await service._stop_components()
+        service.ha_client.close.assert_awaited_once()

@@ -315,7 +315,8 @@ class NotificationManager:
         if integration_url:
             # The push itself opens the link, so swap the link line for a tap hint
             # instead of leaving "Open integration…" text that can't be tapped.
-            message = _MARKDOWN_LINK_LINE.sub(_PUSH_TAP_HINT, message)
+            tap_hint = (context.extra or {}).get("tap_hint") or _PUSH_TAP_HINT
+            message = _MARKDOWN_LINK_LINE.sub(tap_hint, message)
         plain_message = self._strip_markdown(message)
         data = {
             "tag": notification_id,
@@ -375,6 +376,39 @@ class NotificationManager:
             except Exception as e:
                 logger.debug(f"Failed to clear mobile push {notification_id} on {service}: {e}")
 
+    def forget(self, notification_id: str) -> None:
+        """Forget that a notification was sent, so the next notify() sends it again.
+
+        Used to replace a notification's text in place: Home Assistant replaces a
+        persistent notification created with the same ID. Re-arms mobile push too.
+
+        Args:
+            notification_id: Notification ID to forget
+        """
+        self._sent_notifications.pop(notification_id, None)
+        self._sent_mobile_notifications.pop(notification_id, None)
+
+    def is_showing(self, notification_id: str) -> bool:
+        """Whether a sent HA notification hasn't been dismissed or acknowledged since.
+
+        Only dismissals through HA Boss are seen (including the mobile Acknowledge
+        action), not ones made in the Home Assistant UI.
+
+        Args:
+            notification_id: Notification ID to check
+        """
+        if self.config.is_dry_run:
+            return True  # nothing is recorded as sent in dry run
+        return notification_id in self._sent_notifications
+
+    async def clear_mobile(self, notification_id: str) -> None:
+        """Remove a mobile push from the devices (best effort, never raises).
+
+        Args:
+            notification_id: Notification ID (the push's tag)
+        """
+        await self._clear_mobile(notification_id)
+
     async def handle_notification_action(self, action: str) -> None:
         """Handle a mobile_app_notification_action action string.
 
@@ -417,6 +451,9 @@ class NotificationManager:
             Notification ID string
         """
         from datetime import UTC, datetime
+
+        if context.notification_id:
+            return context.notification_id
 
         # Base ID on notification type
         base_id = f"haboss_{context.notification_type.value}"

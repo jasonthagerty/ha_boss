@@ -28,6 +28,10 @@ class HealthIssue:
         friendly_name: Optional human-friendly entity name.
         integration_url: Optional relative HA frontend URL of the entity's
             integration (config entry highlighted), linked from notifications.
+        device_id: Optional device the entity belongs to (alert grouping).
+        device_name: Optional display name of that device.
+        config_entry_id: Optional config entry the entity belongs to (alert grouping).
+        integration_title: Optional title of that config entry.
     """
 
     def __init__(
@@ -39,6 +43,10 @@ class HealthIssue:
         is_cloud: bool = False,
         friendly_name: str | None = None,
         integration_url: str | None = None,
+        device_id: str | None = None,
+        device_name: str | None = None,
+        config_entry_id: str | None = None,
+        integration_title: str | None = None,
     ):
         self.entity_id = entity_id
         self.issue_type = issue_type
@@ -47,6 +55,10 @@ class HealthIssue:
         self.is_cloud = is_cloud
         self.friendly_name = friendly_name
         self.integration_url = integration_url
+        self.device_id = device_id
+        self.device_name = device_name
+        self.config_entry_id = config_entry_id
+        self.integration_title = integration_title
 
     def __repr__(self) -> str:
         return (
