@@ -10,7 +10,7 @@ import pytest
 
 from ha_boss.core.config import Config, HomeAssistantConfig
 from ha_boss.core.exceptions import ConfigurationError
-from ha_boss.core.types import HealthIssue
+from ha_boss.core.types import ConfigEntryProblem, HealthIssue
 from ha_boss.monitoring.state_tracker import EntityState
 from ha_boss.service.main import HABossService, ServiceState
 
@@ -165,6 +165,14 @@ class TestHABossServiceStart:
             # PSN/Plex — gets monitored and flagged when it flaps.
             tracker_kwargs = mock_state_tracker.call_args.kwargs
             assert tracker_kwargs.get("entity_discovery") is mock_entity_disc
+
+            # Config entry alerts are on by default and fed by the WebSocket client
+            monitor = service.config_entry_monitor
+            assert monitor is not None
+            ws_kwargs = mock_websocket_client.call_args.kwargs
+            assert ws_kwargs["on_config_entries"] == monitor.handle_entries_event
+            assert ws_kwargs["on_config_flows"] == monitor.handle_flows_event
+            assert ws_kwargs["on_config_entries_unavailable"] == monitor.reset
             # WebSocket now uses start() instead of connect() for initialization
             mock_ws.start.assert_called_once()
 
@@ -1722,3 +1730,69 @@ class TestAlertRacingEviction:
         await service._on_health_issue(issue)
 
         escalator.dismiss_issue_detected.assert_not_awaited()
+
+
+class TestConfigEntryAlerts:
+    """Wiring between the ConfigEntryMonitor callbacks and the escalator."""
+
+    @staticmethod
+    def _problem() -> ConfigEntryProblem:
+        return ConfigEntryProblem(
+            entry_id="01ABC",
+            domain="hue",
+            title="Hue",
+            kind="reauth",
+            reason=None,
+            since=datetime.now(UTC),
+        )
+
+    @pytest.mark.asyncio
+    async def test_problem_and_recovery_reach_the_escalator(self, service: HABossService) -> None:
+        service.config.notifications.on_issue_detected = True
+        escalator = AsyncMock()
+        service.escalation_manager = escalator
+        problem = self._problem()
+
+        escalator.notify_config_entry_problem.return_value = True
+
+        assert await service._on_config_entry_problem(problem, None) is True
+        escalator.notify_config_entry_problem.assert_awaited_with(problem, replace=False)
+        await service._on_config_entry_problem(problem, problem)
+        escalator.notify_config_entry_problem.assert_awaited_with(problem, replace=True)
+
+        await service._on_config_entry_resolved(problem)
+        escalator.dismiss_config_entry_problem.assert_awaited_once_with(problem)
+
+    @pytest.mark.asyncio
+    async def test_connect_opens_the_monitors_settling_window(self, service: HABossService) -> None:
+        service.config.monitoring.reconnect_settle_seconds = 120
+        service.config_entry_monitor = MagicMock()
+        await service._on_websocket_connected("2026.12.2")
+        service.config_entry_monitor.begin_settling_period.assert_called_once_with(120)
+
+    @pytest.mark.asyncio
+    async def test_periodic_check_skips_while_disconnected(self, service: HABossService) -> None:
+        monitor = AsyncMock()
+        service.config_entry_monitor = monitor
+        service.websocket_client = MagicMock()
+        service.websocket_client.is_connected.return_value = False
+        sleeps = 0
+
+        async def fake_sleep(_seconds: float) -> None:
+            nonlocal sleeps
+            sleeps += 1
+            if sleeps == 2:
+                service.websocket_client.is_connected.return_value = True
+            if sleeps == 3:
+                service._shutdown_event.set()
+
+        with patch("ha_boss.service.main.asyncio.sleep", new=fake_sleep):
+            await asyncio.wait_for(service._periodic_config_entry_check(), timeout=5)
+
+        monitor.check.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_periodic_check_stops_without_a_monitor(self, service: HABossService) -> None:
+        service.config_entry_monitor = None
+        with patch("ha_boss.service.main.asyncio.sleep", new=AsyncMock()):
+            await asyncio.wait_for(service._periodic_config_entry_check(), timeout=5)

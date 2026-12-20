@@ -39,6 +39,9 @@ class WebSocketClient:
         on_notification_action: Callable[[dict[str, Any]], Coroutine[Any, Any, None]] | None = None,
         on_connect_lost: Callable[[], Coroutine[Any, Any, None]] | None = None,
         on_connected: Callable[[str | None], Coroutine[Any, Any, None]] | None = None,
+        on_config_entries: Callable[[list[dict[str, Any]]], None] | None = None,
+        on_config_flows: Callable[[list[dict[str, Any]]], None] | None = None,
+        on_config_entries_unavailable: Callable[[], None] | None = None,
     ) -> None:
         """Initialize WebSocket client.
 
@@ -60,6 +63,15 @@ class WebSocketClient:
                 authentication (initial connect and each reconnect) with the HA
                 version reported in the auth handshake. Reconnects follow HA
                 restarts, so this is the natural hook for HA-update detection.
+            on_config_entries: Optional callback for ``config_entries/subscribe``
+                events (the list of entry changes; a snapshot on every subscribe).
+                Sync: it must only update in-memory state.
+            on_config_flows: Optional callback for ``config_entries/flow/subscribe``
+                events (the list of flow changes; a snapshot on every subscribe).
+                Sync: it must only update in-memory state.
+            on_config_entries_unavailable: Optional callback when Home Assistant
+                refuses either config entry subscription (e.g. a non-admin token),
+                so state from an earlier connection isn't acted on.
 
         Raises:
             ConfigurationError: home_assistant.url or home_assistant.token is not set
@@ -81,11 +93,17 @@ class WebSocketClient:
         self.on_notification_action = on_notification_action
         self.on_connect_lost = on_connect_lost
         self.on_connected = on_connected
+        self.on_config_entries = on_config_entries
+        self.on_config_flows = on_config_flows
+        self.on_config_entries_unavailable = on_config_entries_unavailable
 
         # State
         self.ha_version: str | None = None  # From the last successful auth handshake
         self._ws: Any = None  # WebSocket connection
         self._message_id = 0
+        # Subscribe-command id -> handler for its events (commands other than
+        # subscribe_events, whose events carry the list in "event"). Reset on connect.
+        self._subscription_handlers: dict[int, Callable[[list[dict[str, Any]]], None]] = {}
         self._running = False
         self._reconnect_task: asyncio.Task[None] | None = None
         self._listen_task: asyncio.Task[None] | None = None
@@ -116,6 +134,7 @@ class WebSocketClient:
         try:
             logger.info(f"Connecting to WebSocket at {self.ws_url}")
             self._ws = await websockets.connect(self.ws_url)
+            self._subscription_handlers = {}
 
             # Step 1: Receive auth_required
             auth_required = json.loads(await self._ws.recv())
@@ -165,17 +184,47 @@ class WebSocketClient:
         Raises:
             HomeAssistantConnectionError: Not connected
         """
+        await self._subscribe({"type": "subscribe_events", "event_type": event_type})
+        logger.info(f"Subscribed to {event_type} events")
+
+    async def _subscribe(
+        self,
+        command: dict[str, Any],
+        handler: Callable[[list[dict[str, Any]]], None] | None = None,
+    ) -> int:
+        """Send a subscribe command and wait for its result.
+
+        Args:
+            command: The command without its id (e.g. ``{"type": "subscribe_events", ...}``)
+            handler: For commands whose events carry a list (not ``subscribe_events``):
+                called with each event's list. Registered before sending, because
+                some commands send their first event before the result.
+
+        Returns:
+            The subscription's message id
+
+        Raises:
+            HomeAssistantConnectionError: Not connected, or Home Assistant refused it
+        """
         if not self._ws:
             raise HomeAssistantConnectionError("Not connected to WebSocket")
 
         message_id = self._next_id()
-        subscribe_msg = {
-            "id": message_id,
-            "type": "subscribe_events",
-            "event_type": event_type,
-        }
+        if handler is not None:
+            self._subscription_handlers[message_id] = handler
+        try:
+            await self._await_subscribe_result(message_id, command)
+        except BaseException:
+            self._subscription_handlers.pop(message_id, None)
+            raise
+        return message_id
 
-        await self._ws.send(json.dumps(subscribe_msg))
+    async def _await_subscribe_result(self, message_id: int, command: dict[str, Any]) -> None:
+        """Send ``command`` with ``message_id`` and wait for its result (see _subscribe)."""
+        if not self._ws:
+            raise HomeAssistantConnectionError("Not connected to WebSocket")
+
+        await self._ws.send(json.dumps({"id": message_id, **command}))
 
         # Wait for the subscription confirmation, matched by message id.
         # An already-active subscription can deliver events before this one's
@@ -187,14 +236,13 @@ class WebSocketClient:
             if response.get("type") == "result" and response.get("id") == message_id:
                 if not response.get("success"):
                     raise HomeAssistantConnectionError(
-                        f"Failed to subscribe to {event_type}: {response}"
+                        f"Failed to subscribe ({command.get('event_type') or command['type']}): "
+                        f"{response}"
                     )
                 break
             # Not our result (e.g. an event from a prior subscription) — handle it
             # so it isn't dropped while we set up the remaining subscriptions.
             await self._handle_message(response)
-
-        logger.info(f"Subscribed to {event_type} events")
 
     async def _handle_message(self, message: dict[str, Any]) -> None:
         """Handle incoming WebSocket message.
@@ -208,8 +256,15 @@ class WebSocketClient:
         # the staleness watchdog probes with.
         self._last_message_at = datetime.now(UTC)
 
-        if msg_type == "event":
-            event = message.get("event", {})
+        if msg_type == "event" and message.get("id") in self._subscription_handlers:
+            handler = self._subscription_handlers[message["id"]]
+            try:
+                handler(message.get("event") or [])
+            except Exception as e:
+                logger.error(f"Error in subscription handler: {e}", exc_info=True)
+
+        elif msg_type == "event" and isinstance(message.get("event"), dict):
+            event = message["event"]
             event_type = event.get("event_type")
 
             if event_type == "state_changed" and self.on_state_changed:
@@ -465,6 +520,27 @@ class WebSocketClient:
         # companion-app notification action taps (acknowledge)
         if self.on_notification_action:
             await self.subscribe_events("mobile_app_notification_action")
+        # Config entry health. Optional: these commands need an admin token, and
+        # refusing them must not take down state monitoring. They work as a pair: if
+        # either is refused, the other's events are dropped too, so the monitor isn't
+        # left acting on half the picture.
+        subscribed: list[int] = []
+        for command, handler in (
+            ("config_entries/subscribe", self.on_config_entries),
+            ("config_entries/flow/subscribe", self.on_config_flows),
+        ):
+            if handler is None:
+                continue
+            try:
+                subscribed.append(await self._subscribe({"type": command}, handler))
+                logger.info(f"Subscribed to {command}")
+            except HomeAssistantConnectionError as e:
+                logger.warning(f"{e}; integration failure/reauth alerts are unavailable")
+                for message_id in subscribed:
+                    self._subscription_handlers.pop(message_id, None)
+                if self.on_config_entries_unavailable is not None:
+                    self.on_config_entries_unavailable()
+                break
 
     async def start(self) -> None:
         """Start WebSocket client and begin listening for events.

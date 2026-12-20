@@ -14,7 +14,8 @@ from ha_boss.core.database import Database
 from ha_boss.core.exceptions import (
     DatabaseError,
 )
-from ha_boss.core.types import HealthIssue
+from ha_boss.core.types import ConfigEntryProblem, HealthIssue
+from ha_boss.monitoring.config_entry_monitor import ConfigEntryMonitor
 from ha_boss.monitoring.health_monitor import HealthMonitor
 from ha_boss.monitoring.state_tracker import EntityState, StateTracker
 from ha_boss.monitoring.websocket_client import WebSocketClient
@@ -34,6 +35,9 @@ if TYPE_CHECKING:
     from ha_boss.monitoring.deep_selftest import DeepSelfTest
 
 logger = logging.getLogger(__name__)
+
+# How often the config entry monitor applies grace periods (well below any grace)
+CONFIG_ENTRY_CHECK_SECONDS = 30
 
 _ONE_DAY = 86400.0
 
@@ -104,6 +108,7 @@ class HABossService:
         self.notification_manager: NotificationManager | None = None
         self.escalation_manager: NotificationEscalator | None = None
         self.action_verifier: ActionVerifier | None = None
+        self.config_entry_monitor: ConfigEntryMonitor | None = None
         self.deep_selftest: DeepSelfTest | None = None
 
         # time.monotonic() of a failed startup entity discovery; HA Boss monitors
@@ -288,7 +293,17 @@ class HABossService:
                     f"Failed to initialize action verifier: {e}. Action verification disabled."
                 )
 
-        # 10. Connect WebSocket
+        # 10. Config entry monitor (fed by the WebSocket subscriptions below)
+        if self.config.monitoring.config_entries.enabled:
+            classifier = self.integration_classifier
+            self.config_entry_monitor = ConfigEntryMonitor(
+                config=self.config,
+                on_problem=self._on_config_entry_problem,
+                on_resolved=self._on_config_entry_resolved,
+                is_cloud_domain=classifier.is_cloud_domain if classifier else None,
+            )
+
+        # 11. Connect WebSocket
         logger.info("Connecting to Home Assistant WebSocket...")
         # Deep self-test (if enabled) is created before the WebSocket client so the
         # on_connected callback (fired during start()) finds it; the client
@@ -321,6 +336,17 @@ class HABossService:
             # Always wired: every (re)connect opens the health monitor's settling
             # window; the handler runs the deep self-test part only when it exists.
             on_connected=self._on_websocket_connected,
+            on_config_entries=(
+                self.config_entry_monitor.handle_entries_event
+                if self.config_entry_monitor
+                else None
+            ),
+            on_config_flows=(
+                self.config_entry_monitor.handle_flows_event if self.config_entry_monitor else None
+            ),
+            on_config_entries_unavailable=(
+                self.config_entry_monitor.reset if self.config_entry_monitor else None
+            ),
         )
         if self.deep_selftest is not None:
             self.deep_selftest.websocket_client = self.websocket_client
@@ -488,6 +514,9 @@ class HABossService:
         if self.config.websocket.event_staleness_seconds > 0:
             self._spawn(self._periodic_websocket_watchdog(), "periodic_websocket_watchdog")
 
+        if self.config_entry_monitor is not None:
+            self._spawn(self._periodic_config_entry_check(), "periodic_config_entry_check")
+
         if self.config.heartbeat.enabled:
             self._spawn(self._periodic_heartbeat(), "periodic_heartbeat")
 
@@ -504,6 +533,46 @@ class HABossService:
             self._spawn(self._periodic_db_cleanup(), "periodic_db_cleanup")
 
         logger.info(f"Started {len(self._tasks)} background tasks")
+
+    async def _periodic_config_entry_check(self) -> None:
+        """Alert on config entry problems past their grace period, periodically.
+
+        Skipped while the WebSocket is down: the entry states are frozen then, and
+        Home Assistant is likely restarting. The reconnect resyncs them and opens a
+        settling window.
+        """
+
+        async def run_once() -> bool:
+            monitor = self.config_entry_monitor
+            if monitor is None:
+                return False
+            websocket_client = self.websocket_client
+            if websocket_client is not None and websocket_client.is_connected():
+                await monitor.check()
+            return True
+
+        await self._run_periodic("config entry check", CONFIG_ENTRY_CHECK_SECONDS, run_once)
+
+    async def _on_config_entry_problem(
+        self, problem: ConfigEntryProblem, previous: ConfigEntryProblem | None
+    ) -> bool:
+        """Alert on a config entry that failed or needs re-authentication.
+
+        Returns:
+            Whether the alert was delivered (False makes the monitor retry it).
+        """
+        escalation_manager = self.escalation_manager
+        if escalation_manager is None:
+            return True
+        return await escalation_manager.notify_config_entry_problem(
+            problem, replace=previous is not None
+        )
+
+    async def _on_config_entry_resolved(self, problem: ConfigEntryProblem) -> None:
+        """Clear the alert for a config entry that recovered."""
+        escalation_manager = self.escalation_manager
+        if escalation_manager and self.config.notifications.on_issue_detected:
+            await escalation_manager.dismiss_config_entry_problem(problem)
 
     async def _periodic_snapshot_validation(self) -> None:
         """Periodically validate state tracker cache against REST API snapshot.
@@ -917,6 +986,11 @@ class HABossService:
         health_monitor = self.health_monitor
         if health_monitor is not None:
             health_monitor.begin_settling_period(self.config.monitoring.reconnect_settle_seconds)
+        config_entry_monitor = self.config_entry_monitor
+        if config_entry_monitor is not None:
+            config_entry_monitor.begin_settling_period(
+                self.config.monitoring.reconnect_settle_seconds
+            )
 
         if self.deep_selftest is None:
             return

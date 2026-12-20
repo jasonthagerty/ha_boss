@@ -854,3 +854,149 @@ async def test_stop_propagates_its_own_cancellation(mock_config):
     await asyncio.gather(stopper, return_exceptions=True)
 
     assert stopper.cancelled()
+
+
+@pytest.mark.asyncio
+async def test_subscription_event_before_result_reaches_handler(ws_client):
+    """config_entries/flow/subscribe sends its snapshot event before its result."""
+    mock_ws = AsyncMock()
+    ws_client._ws = mock_ws
+    received: list = []
+    snapshot = [{"type": None, "flow_id": "f1", "flow": {"context": {"source": "reauth"}}}]
+    mock_ws.recv = AsyncMock(
+        side_effect=[
+            json.dumps({"id": 1, "type": "event", "event": snapshot}),
+            json.dumps({"id": 1, "type": "result", "success": True}),
+        ]
+    )
+    mock_ws.send = AsyncMock()
+
+    await ws_client._subscribe({"type": "config_entries/flow/subscribe"}, received.append)
+
+    assert json.loads(mock_ws.send.call_args.args[0]) == {
+        "id": 1,
+        "type": "config_entries/flow/subscribe",
+    }
+    assert received == [snapshot]
+
+    # Later events for the same subscription go to the same handler
+    change = [{"type": "removed", "flow_id": "f1"}]
+    await ws_client._handle_message({"id": 1, "type": "event", "event": change})
+    assert received == [snapshot, change]
+
+
+@pytest.mark.asyncio
+async def test_refused_config_entry_subscription_does_not_break_resubscribe(mock_config, caplog):
+    """A non-admin token can't use config_entries/*; state monitoring carries on."""
+    entries: list = []
+    unavailable = MagicMock()
+    client = WebSocketClient(
+        mock_config,
+        on_config_entries=entries.append,
+        on_config_flows=entries.append,
+        on_config_entries_unavailable=unavailable,
+    )
+    mock_ws = AsyncMock()
+    client._ws = mock_ws
+    mock_ws.send = AsyncMock()
+    mock_ws.recv = AsyncMock(
+        side_effect=[
+            json.dumps({"id": 1, "type": "result", "success": True}),  # state_changed
+            json.dumps(
+                {"id": 2, "type": "result", "success": False, "error": {"code": "unauthorized"}}
+            ),
+        ]
+    )
+
+    await client._resubscribe()
+
+    # The pair is abandoned at the first refusal
+    sent = [json.loads(c.args[0])["type"] for c in mock_ws.send.call_args_list]
+    assert sent == ["subscribe_events", "config_entries/subscribe"]
+    assert client._subscription_handlers == {}
+    assert "integration failure/reauth alerts are unavailable" in caplog.text
+    # Told to drop state from an earlier connection; no fake snapshot is sent
+    unavailable.assert_called_once_with()
+    assert entries == []
+
+
+@pytest.mark.asyncio
+async def test_config_entry_subscriptions_skipped_without_handlers(ws_client):
+    mock_ws = AsyncMock()
+    ws_client._ws = mock_ws
+    mock_ws.send = AsyncMock()
+    mock_ws.recv = AsyncMock(return_value=json.dumps({"id": 1, "type": "result", "success": True}))
+
+    await ws_client._resubscribe()
+
+    sent = [json.loads(c.args[0])["type"] for c in mock_ws.send.call_args_list]
+    assert sent == ["subscribe_events"]
+
+
+@pytest.mark.asyncio
+async def test_list_event_for_unknown_subscription_is_ignored(ws_client, caplog):
+    """E.g. a late event from a socket whose subscriptions were reset by a reconnect."""
+    await ws_client._handle_message({"id": 99, "type": "event", "event": [{"type": None}]})
+    assert "Error" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_connect_resets_subscription_handlers(ws_client):
+    """Ids restart per connection; a handler from the old one must not catch new events."""
+    ws_client._subscription_handlers = {7: lambda changes: None}
+    mock_ws = AsyncMock()
+    mock_ws.recv = AsyncMock(
+        side_effect=[
+            json.dumps({"type": "auth_required"}),
+            json.dumps({"type": "auth_ok", "ha_version": "2026.12.2"}),
+        ]
+    )
+    with patch(
+        "ha_boss.monitoring.websocket_client.websockets.connect",
+        new=AsyncMock(return_value=mock_ws),
+    ):
+        await ws_client.connect()
+    assert ws_client._subscription_handlers == {}
+
+
+@pytest.mark.asyncio
+async def test_refusing_the_second_subscription_drops_the_first_too(mock_config):
+    """Half the picture (entries without flows) must not keep feeding a reset monitor."""
+    entries: list = []
+    flows: list = []
+    unavailable = MagicMock()
+    client = WebSocketClient(
+        mock_config,
+        on_config_entries=entries.append,
+        on_config_flows=flows.append,
+        on_config_entries_unavailable=unavailable,
+    )
+    mock_ws = AsyncMock()
+    client._ws = mock_ws
+    mock_ws.send = AsyncMock()
+    mock_ws.recv = AsyncMock(
+        side_effect=[
+            json.dumps({"id": 1, "type": "result", "success": True}),  # state_changed
+            json.dumps({"id": 2, "type": "result", "success": True}),  # config_entries
+            json.dumps({"id": 3, "type": "result", "success": False, "error": {}}),  # flows
+        ]
+    )
+
+    await client._resubscribe()
+
+    unavailable.assert_called_once_with()
+    assert client._subscription_handlers == {}
+    # A later entries event (id 2) no longer reaches the monitor
+    await client._handle_message({"id": 2, "type": "event", "event": [{"type": "updated"}]})
+    assert entries == [] and flows == []
+
+
+@pytest.mark.asyncio
+async def test_failed_send_does_not_leave_a_handler_behind(ws_client):
+    mock_ws = AsyncMock()
+    ws_client._ws = mock_ws
+    mock_ws.send = AsyncMock(side_effect=OSError("connection reset"))
+
+    with pytest.raises(OSError):
+        await ws_client._subscribe({"type": "config_entries/subscribe"}, lambda changes: None)
+    assert ws_client._subscription_handlers == {}

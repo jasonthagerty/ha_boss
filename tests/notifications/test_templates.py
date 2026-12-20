@@ -319,3 +319,54 @@ class TestActionVerificationFailedTemplate:
         title, message = TemplateRegistry.render(context)
         assert title  # pretty title
         assert "light.bedroom" in message
+
+
+def test_integration_problem_template_setup_retry() -> None:
+    from ha_boss.notifications.templates import (
+        IntegrationProblemTemplate,
+        NotificationContext,
+        NotificationSeverity,
+        NotificationType,
+    )
+
+    context = NotificationContext(
+        notification_type=NotificationType.INTEGRATION_PROBLEM,
+        severity=NotificationSeverity.WARNING,
+        integration_id="01ABC",
+        integration_name="Living Room TV",
+        issue_type="setup_retry",
+        extra={
+            "domain": "webostv",
+            "reason": "Connection refused",
+            "integration_url": "/config/integrations/integration/webostv?config_entry=01ABC",
+        },
+    )
+    title, message = IntegrationProblemTemplate.render(context)
+    assert title == "⚠️ Living Room TV isn't ready (retrying setup)"
+    assert "**Living Room TV** (`webostv` integration)" in message
+    assert "Status: **setup_retry**." in message
+    assert "Reason: Connection refused" in message
+    assert "?config_entry=01ABC) to see details" in message
+    assert "credentials" not in message
+
+
+def test_integration_problem_template_reauth() -> None:
+    from ha_boss.notifications.templates import (
+        IntegrationProblemTemplate,
+        NotificationContext,
+        NotificationSeverity,
+        NotificationType,
+    )
+
+    context = NotificationContext(
+        notification_type=NotificationType.INTEGRATION_PROBLEM,
+        severity=NotificationSeverity.ERROR,
+        integration_name="Spotify",
+        issue_type="reauth",
+        extra={"domain": "spotify", "integration_url": "/config/integrations/integration/spotify"},
+    )
+    title, message = IntegrationProblemTemplate.render(context)
+    assert title == "🛑 Spotify needs re-authentication"
+    assert "sign in again" in message
+    assert "to re-authenticate" in message
+    assert "Reason:" not in message

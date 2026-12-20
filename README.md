@@ -19,6 +19,11 @@ container, has no web UI, and makes no changes to your Home Assistant.
   persistent notification and, optionally, a mobile push. Each alert links to the
   affected integration's page in Home Assistant (⋮ → Health shows details on HA
   2026.12+). `/config` pages are admin-only, so the link needs an admin HA user.
+- **🧩 Integration failures & reauth** — alerts when a Home Assistant integration
+  (config entry) fails to set up, keeps retrying, or needs you to sign in again,
+  with a link straight to it. Watches every integration, not only the ones your
+  automations use; disabled entries and ignored discoveries are skipped
+  (`monitoring.config_entries`).
 - **☁️ Cloud-aware** — internet-dependent integrations (manifest `iot_class` of
   `cloud_polling`/`cloud_push`, e.g. PlayStation Network, Plex, Life360) get a
   longer grace and no mobile push, so external blips don't page you.

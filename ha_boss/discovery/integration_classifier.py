@@ -139,6 +139,16 @@ class IntegrationClassifier:
             url += f"?config_entry={quote(config_entry_id, safe='')}"
         return url
 
+    def is_cloud_domain(self, domain: str) -> bool:
+        """Whether an integration domain is a cloud (internet-dependent) one.
+
+        Same rules as :meth:`is_cloud`, keyed by integration domain instead of entity.
+        """
+        if not self.config.monitoring.cloud_handling.enabled:
+            return False
+        iot_class = self._domain_iot_class.get(domain)
+        return iot_class in set(self.config.monitoring.cloud_handling.iot_classes)
+
     def is_cloud(self, entity_id: str) -> bool:
         """Whether an entity belongs to a cloud (internet-dependent) integration.
 

@@ -120,12 +120,19 @@ class NotificationManager:
         self,
         context: NotificationContext,
         channels: list[NotificationChannel] | None = None,
-    ) -> None:
+    ) -> set[NotificationChannel]:
         """Send notification to specified channels.
+
+        A channel that already delivered this notification (same id) skips it, so
+        calling again after a failure only retries the channels that failed.
 
         Args:
             context: Notification context
             channels: Optional list of channels to send to. If None, routes based on severity.
+
+        Returns:
+            The channels that failed (all requested ones if rendering failed). Mobile
+            push reports failures in its own log lines and never counts as failed.
         """
         # Determine channels to use
         if channels is None:
@@ -136,9 +143,10 @@ class NotificationManager:
             title, message = TemplateRegistry.render(context)
         except Exception as e:
             logger.error(f"Failed to render notification template: {e}", exc_info=True)
-            return
+            return set(channels)
 
         # Send to each enabled channel
+        failed: set[NotificationChannel] = set()
         for channel in channels:
             if not self._channels.get(channel, False):
                 logger.debug(f"Channel {channel} is disabled, skipping")
@@ -153,6 +161,8 @@ class NotificationManager:
                     await self._send_to_mobile(title, message, context)
             except Exception as e:
                 logger.error(f"Failed to send notification to {channel}: {e}", exc_info=True)
+                failed.add(channel)
+        return failed
 
     async def dismiss(
         self,
@@ -165,9 +175,12 @@ class NotificationManager:
             notification_id: Notification ID to dismiss
             channel: Channel to dismiss from (only HA supported)
         """
-        # Re-arm the mobile push for this id (push can't be recalled, but a future
-        # recurrence should alert again). Done regardless of HA dismiss outcome.
+        # Re-arm both channels for this id (a push can't be recalled, but a future
+        # recurrence should alert again). Done regardless of the HA dismiss outcome:
+        # if the dismiss fails, the next notify for this id re-creates the HA
+        # notification (same id, so it replaces the old text) instead of skipping it.
         self._sent_mobile_notifications.pop(notification_id, None)
+        self._sent_notifications.pop(notification_id, None)
 
         if channel != NotificationChannel.HOME_ASSISTANT:
             logger.debug(f"Dismiss not supported for channel: {channel}")
@@ -188,10 +201,6 @@ class NotificationManager:
                 {"notification_id": notification_id},
             )
             logger.debug(f"Dismissed notification: {notification_id}")
-
-            # Remove from tracking
-            if notification_id in self._sent_notifications:
-                del self._sent_notifications[notification_id]
 
         except Exception as e:
             logger.warning(f"Failed to dismiss notification {notification_id}: {e}")
