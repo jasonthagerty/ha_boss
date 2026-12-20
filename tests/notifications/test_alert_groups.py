@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from ha_boss.core.config import Config, HomeAssistantConfig, NotificationsConfig
-from ha_boss.core.types import HealthIssue
+from ha_boss.core.types import ConfigEntryProblem, HealthIssue
 from ha_boss.notifications.alert_groups import QUIET_PERIOD, REPUSH_AFTER, AlertGrouper
 from ha_boss.notifications.manager import NotificationManager
 
@@ -463,3 +463,213 @@ async def test_failed_dismiss_is_retried(grouper, ha_client) -> None:
 
     dismiss_calls = [c for c in ha_client.call_service.await_args_list if c.args[1] == "dismiss"]
     assert len(dismiss_calls) == 2
+
+
+# ------------------------------------------------ integration alerts (issue #319)
+
+
+def _problem(entry_id: str = "mqtt1", kind: str = "setup_retry") -> ConfigEntryProblem:
+    return ConfigEntryProblem(
+        entry_id=entry_id,
+        domain="mqtt",
+        title="core-mosquitto",
+        kind=kind,
+        reason=None,
+        since=T0,
+    )
+
+
+@pytest.mark.asyncio
+async def test_group_covered_by_an_integration_alert_does_not_push(grouper, ha_client) -> None:
+    grouper.integration_problem_alerted(_problem(), pushed=True)
+    for device in ("a", "b", "c"):
+        grouper.add(_issue(f"sensor.{device}", device=device, entry="mqtt1"))
+    await _flush(grouper)
+
+    [created] = _created(ha_client)
+    assert created["notification_id"] == "haboss_issue_detected_entry_mqtt1"
+    assert "Likely cause: core-mosquitto isn't ready (retrying setup)" in created["message"]
+    assert _pushes(ha_client) == []
+
+
+@pytest.mark.asyncio
+async def test_single_entity_alert_carries_the_note_too(grouper, ha_client) -> None:
+    grouper.integration_problem_alerted(_problem(kind="reauth"), pushed=True)
+    grouper.add(_issue("sensor.a", entry="mqtt1"))
+    await _flush(grouper)
+    [created] = _created(ha_client)
+    assert created["title"] == "⚠️ A is unavailable"
+    assert "core-mosquitto needs re-authentication" in created["message"]
+    assert _pushes(ha_client) == []
+
+
+@pytest.mark.asyncio
+async def test_group_with_an_entity_not_covered_still_pushes(grouper, ha_client) -> None:
+    grouper.integration_problem_alerted(_problem(), pushed=True)
+    grouper.add(_issue("sensor.a", device="hub", entry="mqtt1"))
+    grouper.add(_issue("sensor.b", device="hub", entry="zigbee"))
+    await _flush(grouper)
+    assert len(_pushes(ha_client)) == 1
+    assert "Likely cause: core-mosquitto" in _created(ha_client)[0]["message"]
+
+
+@pytest.mark.asyncio
+async def test_held_push_released_if_still_unhealthy_after_the_problem_resolves(
+    grouper, ha_client
+) -> None:
+    from ha_boss.notifications.alert_groups import RELEASE_HOLD
+
+    grouper.integration_problem_alerted(_problem(), pushed=True)
+    grouper.add(_issue("sensor.a", device="a", entry="mqtt1"))
+    grouper.add(_issue("sensor.a2", device="a", entry="mqtt1"))
+    await _flush(grouper)
+    assert _pushes(ha_client) == []
+
+    grouper.integration_problem_resolved("mqtt1")
+    resolved = datetime.now(UTC)
+    await _flush(grouper, resolved + timedelta(seconds=10))
+    # Text drops the note (HA only), no push yet
+    assert "Likely cause" not in _created(ha_client)[-1]["message"]
+    assert _pushes(ha_client) == []
+
+    await _flush(grouper, resolved + RELEASE_HOLD + timedelta(seconds=1))
+    assert len(_pushes(ha_client)) == 1
+    await _flush(grouper, resolved + RELEASE_HOLD + timedelta(seconds=10))
+    assert len(_pushes(ha_client)) == 1  # released once
+
+
+@pytest.mark.asyncio
+async def test_entities_recovering_with_the_integration_never_push(grouper, ha_client) -> None:
+    from ha_boss.notifications.alert_groups import RELEASE_HOLD
+
+    grouper.integration_problem_alerted(_problem(), pushed=True)
+    grouper.add(_issue("sensor.a", device="a", entry="mqtt1"))
+    await _flush(grouper)
+    grouper.integration_problem_resolved("mqtt1")
+    grouper.remove("sensor.a")
+    resolved = datetime.now(UTC)
+    await _flush(grouper, resolved + RELEASE_HOLD + timedelta(seconds=1))
+    assert _pushes(ha_client) == []
+    assert _dismissed(ha_client) == ["haboss_issue_detected_device_a"]
+
+
+@pytest.mark.asyncio
+async def test_integration_alert_arriving_later_adds_the_note_without_pushing(
+    grouper, ha_client
+) -> None:
+    grouper.add(_issue("sensor.a", device="a", entry="mqtt1"))
+    grouper.add(_issue("sensor.a2", device="a", entry="mqtt1"))
+    await _flush(grouper)
+    assert len(_pushes(ha_client)) == 1
+
+    grouper.integration_problem_alerted(_problem(), pushed=True)
+    await _flush(grouper, T0 + timedelta(minutes=1))
+    assert "Likely cause: core-mosquitto" in _created(ha_client)[-1]["message"]
+    assert len(_pushes(ha_client)) == 1
+
+
+@pytest.mark.asyncio
+async def test_forgetting_integration_problems_releases_held_pushes(grouper, ha_client) -> None:
+    grouper.integration_problem_alerted(_problem(), pushed=True)
+    grouper.add(_issue("sensor.a", device="a", entry="mqtt1"))
+    await _flush(grouper)
+    grouper.forget_integration_problems()
+    await _flush(grouper, T0 + timedelta(seconds=10))
+    assert len(_pushes(ha_client)) == 1
+
+
+@pytest.mark.asyncio
+async def test_cloud_group_covered_by_integration_alert_is_not_released_into_a_push(
+    grouper, ha_client
+) -> None:
+    grouper.integration_problem_alerted(_problem(), pushed=True)
+    grouper.add(_issue("sensor.a", device="a", entry="mqtt1", cloud=True))
+    await _flush(grouper)
+    grouper.forget_integration_problems()
+    await _flush(grouper, T0 + timedelta(seconds=10))
+    assert _pushes(ha_client) == []
+
+
+@pytest.mark.asyncio
+async def test_integration_alert_that_did_not_push_does_not_hold(grouper, ha_client) -> None:
+    grouper.integration_problem_alerted(_problem(), pushed=False)
+    grouper.add(_issue("sensor.a", device="a", entry="mqtt1"))
+    await _flush(grouper)
+    assert len(_pushes(ha_client)) == 1
+    assert "Likely cause: core-mosquitto" in _created(ha_client)[0]["message"]
+
+
+@pytest.mark.asyncio
+async def test_release_happens_on_the_periodic_flush_without_other_changes(
+    grouper, ha_client
+) -> None:
+    from ha_boss.notifications.alert_groups import RELEASE_HOLD
+
+    grouper.integration_problem_alerted(_problem(), pushed=True)
+    grouper.add(_issue("sensor.a", device="a", entry="mqtt1"))
+    start = datetime.now(UTC)
+    await grouper.flush(start + timedelta(seconds=10))  # not forced: quiet period passed
+    grouper.integration_problem_resolved("mqtt1")
+    resolved = datetime.now(UTC)
+    await grouper.flush(resolved + timedelta(seconds=5))
+    assert _pushes(ha_client) == []
+    await grouper.flush(resolved + RELEASE_HOLD + timedelta(seconds=5))
+    assert len(_pushes(ha_client)) == 1
+
+
+@pytest.mark.asyncio
+async def test_repush_due_while_covered_is_held_then_released(grouper, ha_client) -> None:
+    from ha_boss.notifications.alert_groups import RELEASE_HOLD
+
+    grouper.add(_issue("sensor.a", device="a", entry="mqtt1"))
+    grouper.add(_issue("sensor.a2", device="a", entry="mqtt1"))
+    await _flush(grouper)
+    grouper.integration_problem_alerted(_problem(), pushed=True)
+    grouper.add(_issue("sensor.a3", device="a", entry="mqtt1"))
+    await _flush(grouper, T0 + REPUSH_AFTER + timedelta(minutes=1))
+    assert len(_pushes(ha_client)) == 1  # the re-push is held
+
+    grouper.integration_problem_resolved("mqtt1")
+    resolved = datetime.now(UTC)
+    await _flush(grouper, resolved + RELEASE_HOLD + timedelta(seconds=1))
+    assert len(_pushes(ha_client)) == 2
+
+
+@pytest.mark.asyncio
+async def test_held_creation_that_fails_in_ha_stays_held(grouper, ha_client) -> None:
+    from ha_boss.notifications.alert_groups import RELEASE_HOLD
+
+    grouper.integration_problem_alerted(_problem(), pushed=True)
+    ha_client.create_persistent_notification.side_effect = [RuntimeError("HA down"), None, None]
+    grouper.add(_issue("sensor.a", device="a", entry="mqtt1"))
+    await _flush(grouper)
+    await _flush(grouper, T0 + timedelta(seconds=10))
+    assert ha_client.create_persistent_notification.await_count == 2
+    assert _pushes(ha_client) == []
+
+    grouper.integration_problem_resolved("mqtt1")
+    resolved = datetime.now(UTC)
+    await _flush(grouper, resolved + RELEASE_HOLD + timedelta(seconds=1))
+    assert len(_pushes(ha_client)) == 1
+
+
+@pytest.mark.asyncio
+async def test_problem_coming_back_within_the_hold_cancels_the_release(grouper, ha_client) -> None:
+    from ha_boss.notifications.alert_groups import RELEASE_HOLD
+
+    grouper.integration_problem_alerted(_problem(), pushed=True)
+    grouper.add(_issue("sensor.a", device="a", entry="mqtt1"))
+    await _flush(grouper)
+    grouper.integration_problem_resolved("mqtt1")
+    grouper.integration_problem_alerted(_problem(kind="setup_error"), pushed=True)
+    await _flush(grouper, datetime.now(UTC) + RELEASE_HOLD + timedelta(seconds=1))
+    assert _pushes(ha_client) == []
+    assert "core-mosquitto failed to set up" in _created(ha_client)[-1]["message"]
+
+
+def test_integration_alert_pushed_reports_the_recorded_flag(grouper) -> None:
+    assert not grouper.integration_alert_pushed("mqtt1")
+    grouper.integration_problem_alerted(_problem(), pushed=True)
+    assert grouper.integration_alert_pushed("mqtt1")
+    grouper.integration_problem_alerted(_problem(), pushed=False)
+    assert not grouper.integration_alert_pushed("mqtt1")

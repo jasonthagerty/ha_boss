@@ -406,6 +406,16 @@ class NotificationManager:
             return True  # nothing is recorded as sent in dry run
         return notification_id in self._sent_notifications
 
+    def was_pushed(self, notification_id: str) -> bool:
+        """Whether a mobile push for this notification went out (since its last dismiss).
+
+        Args:
+            notification_id: Notification ID to check
+        """
+        if self.config.is_dry_run:
+            return self._channels[NotificationChannel.MOBILE]  # pushes aren't recorded
+        return notification_id in self._sent_mobile_notifications
+
     async def clear_mobile(self, notification_id: str) -> None:
         """Remove a mobile push from the devices (best effort, never raises).
 

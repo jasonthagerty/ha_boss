@@ -32,9 +32,10 @@ from typing import Any
 from urllib.parse import quote
 
 from ha_boss.core.config import Config
-from ha_boss.core.types import HealthIssue
+from ha_boss.core.types import ConfigEntryProblem, HealthIssue
 from ha_boss.notifications.manager import NotificationChannel, NotificationManager
 from ha_boss.notifications.templates import (
+    INTEGRATION_PHRASING,
     NotificationContext,
     NotificationSeverity,
     NotificationType,
@@ -52,6 +53,11 @@ MAX_WAIT = timedelta(seconds=30)
 # A group pushes again when entities join it this long after its last push
 REPUSH_AFTER = timedelta(minutes=30)
 
+# A group held back by an integration alert pushes if its entities are still unhealthy
+# this long after the integration problem resolved (they normally recover within
+# seconds of the integration loading)
+RELEASE_HOLD = timedelta(minutes=2)
+
 
 @dataclass(frozen=True)
 class _ShownGroup:
@@ -59,6 +65,8 @@ class _ShownGroup:
     members: frozenset[str]
     issue_types: frozenset[tuple[str, str]]  # (entity_id, issue_type): what the text says
     pushed_at: datetime | None  # last mobile push; None = never pushed (e.g. all cloud)
+    held: bool = False  # a push was held back because an integration alert covers it
+    note: str | None = None  # the integration-alert note the text carries
 
 
 class AlertGrouper:
@@ -79,6 +87,10 @@ class AlertGrouper:
         self._rollups: set[str] = set()  # config entry ids currently rolled up
         self._shown: dict[str, _ShownGroup] = {}  # group key -> what is showing
         self._unsynced: set[str] = set()  # group keys whose last update didn't reach HA
+        # Integration (config entry) alerts that are up, and when recent ones resolved
+        # entry id -> (problem, whether its alert pushed: only then does it hold pushes)
+        self._integration_problems: dict[str, tuple[ConfigEntryProblem, bool]] = {}
+        self._resolved_at: dict[str, datetime] = {}
         self._changed_at: datetime | None = None  # last add/remove
         self._pending_since: datetime | None = None  # first add/remove since the last flush
 
@@ -100,6 +112,46 @@ class AlertGrouper:
         if self._issues.pop(entity_id, None) is not None:
             self._changed()
 
+    def integration_problem_alerted(self, problem: ConfigEntryProblem, *, pushed: bool) -> None:
+        """Record that an integration's alert is up (sent or replaced).
+
+        Entity alerts for its entities name it as the likely cause. If it pushed, a
+        group whose entities all belong to integrations whose alerts pushed doesn't
+        push: the integration alert already told the user.
+
+        Args:
+            problem: The config entry problem that was alerted
+            pushed: Whether the integration alert's mobile push went out
+        """
+        self._integration_problems[problem.entry_id] = (problem, pushed)
+        self._resolved_at.pop(problem.entry_id, None)
+
+    def integration_alert_pushed(self, entry_id: str) -> bool:
+        """Whether the integration alert recorded as up for this entry pushed."""
+        alerted = self._integration_problems.get(entry_id)
+        return alerted is not None and alerted[1]
+
+    def integration_problem_resolved(self, entry_id: str) -> None:
+        """Record that an integration's alert was cleared (the entry recovered).
+
+        Groups it held back push if still unhealthy after :data:`RELEASE_HOLD`.
+
+        Args:
+            entry_id: The config entry
+        """
+        alerted = self._integration_problems.pop(entry_id, None)
+        if alerted is not None and alerted[1]:
+            self._resolved_at[entry_id] = datetime.now(UTC)
+
+    def forget_integration_problems(self) -> None:
+        """Forget all integration alerts (integration monitoring became unavailable).
+
+        Groups they held back push at the next flush: HA Boss can no longer tell
+        whether the integrations are still failing.
+        """
+        self._integration_problems.clear()
+        self._resolved_at.clear()
+
     def _changed(self) -> None:
         self._changed_at = datetime.now(UTC)
         if self._pending_since is None:
@@ -120,6 +172,9 @@ class AlertGrouper:
         self._pending_since = None
 
         planned = self._plan()
+        for entry_id, resolved_at in list(self._resolved_at.items()):
+            if now - resolved_at >= RELEASE_HOLD:
+                del self._resolved_at[entry_id]
 
         moved: list[str] = []
         for key in [k for k in self._shown if k not in planned]:
@@ -145,35 +200,57 @@ class AlertGrouper:
         """Create or update one group's notification if it differs from what's shown."""
         members = frozenset(issue.entity_id for issue in issues)
         issue_types = frozenset((issue.entity_id, issue.issue_type) for issue in issues)
+        note = self._integration_note(issues)
+        covered = self._covered_by_integration_alert(issues)
+        may_push = self._may_push(issues)
         shown = self._shown.get(key)
         unsynced = key in self._unsynced
-        if shown is not None and shown.issue_types == issue_types and not unsynced:
+        # A push held back by an integration alert that no longer covers the group
+        release = shown is not None and shown.held and may_push and not covered
+        if (
+            shown is not None
+            and shown.issue_types == issue_types
+            and shown.note == note
+            and not unsynced
+            and not release
+        ):
             return
         joined = members - shown.members if shown is not None else members
         if (
             shown is not None
             and not joined
             and not unsynced
+            and not release
             and not self.notification_manager.is_showing(shown.notification_id)
         ):
             # No new entities and the user dismissed it (e.g. acknowledged on the
             # phone): don't bring it back to say fewer things are broken.
-            self._shown[key] = replace(shown, members=members, issue_types=issue_types)
+            self._shown[key] = replace(shown, members=members, issue_types=issue_types, note=note)
             return
 
-        # Notable: a new alert, or new entities joining one that hasn't pushed (e.g. all
-        # cloud so far) or hasn't pushed for REPUSH_AFTER. Other changes go to HA only.
-        notable = shown is None or (
-            bool(joined) and (shown.pushed_at is None or now - shown.pushed_at >= REPUSH_AFTER)
+        # Notable: a new alert, a held-back push being released, or new entities joining
+        # one that hasn't pushed (e.g. all cloud so far) or hasn't pushed for
+        # REPUSH_AFTER. Other changes go to HA only.
+        notable = (
+            shown is None
+            or release
+            or (bool(joined) and (shown.pushed_at is None or now - shown.pushed_at >= REPUSH_AFTER))
         )
-        push = notable and self._may_push(issues)
+        wants_push = notable and may_push
+        push = wants_push and not covered
+        if push:
+            held = False
+        elif wants_push:
+            held = True  # the integration alert covers it
+        else:
+            held = shown.held if shown is not None else False
         channels = [NotificationChannel.HOME_ASSISTANT]
         if notable:
             channels.insert(0, NotificationChannel.CLI)
         if push:
             channels.append(NotificationChannel.MOBILE)
 
-        context = self._context(key, issues)
+        context = self._context(key, issues, note)
         notification_id = self.notification_manager.notification_id_for(context)
         self.notification_manager.forget(notification_id)  # replace in place
         failed = await self.notification_manager.notify(context, channels=channels)
@@ -184,12 +261,15 @@ class AlertGrouper:
             # to HA only; the old issue types mark the text as still to be written.
             self._unsynced.add(key)
             old_types = shown.issue_types if shown is not None else frozenset()
-            self._shown[key] = _ShownGroup(notification_id, members, old_types, pushed_at)
+            self._shown[key] = _ShownGroup(
+                notification_id, members, old_types, pushed_at, held, note
+            )
             return
         self._unsynced.discard(key)
-        self._shown[key] = _ShownGroup(notification_id, members, issue_types, pushed_at)
+        self._shown[key] = _ShownGroup(notification_id, members, issue_types, pushed_at, held, note)
         if notable:
-            logger.info(f"Alert sent for {len(members)} entit(ies) in group {key}")
+            held_note = " (push held: an integration alert covers it)" if held else ""
+            logger.info(f"Alert sent for {len(members)} entit(ies) in group {key}{held_note}")
 
     # -------------------------------------------------------------- internals
 
@@ -222,7 +302,9 @@ class AlertGrouper:
                 return f"device:{issue.device_id}"
         return f"entity:{issue.entity_id}"
 
-    def _context(self, key: str, issues: list[HealthIssue]) -> NotificationContext:
+    def _context(
+        self, key: str, issues: list[HealthIssue], note: str | None = None
+    ) -> NotificationContext:
         kind, _, ident = key.partition(":")
         first = min(issues, key=lambda i: i.detected_at)
         notification_id = (
@@ -239,7 +321,14 @@ class AlertGrouper:
                 friendly_name=first.friendly_name,
                 issue_type=first.issue_type,
                 detected_at=first.detected_at,
-                extra={"integration_url": first.integration_url} if first.integration_url else None,
+                extra=(
+                    {
+                        k: v
+                        for k, v in (("integration_url", first.integration_url), ("note", note))
+                        if v
+                    }
+                    or None
+                ),
                 notification_id=notification_id,
             )
 
@@ -261,6 +350,8 @@ class AlertGrouper:
                 for i in issues
             ]
         }
+        if note:
+            extra["note"] = note
         if kind == "device":
             extra.update(
                 group="device",
@@ -283,6 +374,33 @@ class AlertGrouper:
             extra=extra,
             notification_id=notification_id,
         )
+
+    def _covered_by_integration_alert(self, issues: list[HealthIssue]) -> bool:
+        """Whether every entity belongs to an integration whose alert pushed and is up,
+        or resolved within RELEASE_HOLD (expired entries are purged by flush)."""
+        return all(
+            i.config_entry_id is not None
+            and (
+                self._integration_problems.get(i.config_entry_id, (None, False))[1]
+                or i.config_entry_id in self._resolved_at
+            )
+            for i in issues
+        )
+
+    def _integration_note(self, issues: list[HealthIssue]) -> str | None:
+        """A line pointing at the integration alerts that are up for these entities."""
+        problems = {
+            i.config_entry_id: self._integration_problems[i.config_entry_id][0]
+            for i in issues
+            if i.config_entry_id in self._integration_problems
+        }
+        if not problems:
+            return None
+        causes = "; ".join(
+            f"{p.title} {INTEGRATION_PHRASING.get(p.kind, f'has a problem ({p.kind})')}"
+            for p in sorted(problems.values(), key=lambda p: p.title)
+        )
+        return f"Likely cause: {causes} (see its integration alert)."
 
     def _may_push(self, issues: list[HealthIssue]) -> bool:
         """Whether this group's alert may go to mobile (not when it's all cloud)."""

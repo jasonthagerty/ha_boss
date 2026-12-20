@@ -241,9 +241,13 @@ its entities recover (it doesn't split back into device alerts). A group made on
 cloud entities follows `cloud_handling.suppress_mobile_push` (a local entity joining it
 later still pushes). After the grace period an alert waits until no entity alert has
 changed for 5 seconds (at most about 35 seconds; checked every 5 seconds), so entities that
-fail together arrive as one alert. An alert acknowledged on the phone stays gone until a
+fail together arrive as one alert. While an integration alert is up (see
+`monitoring.config_entries`), an entity alert whose entities all belong to integrations
+whose alerts pushed doesn't push. Its Home Assistant notification names the likely cause,
+and it pushes only if its entities are still unhealthy 2 minutes after the integration
+recovers. An alert acknowledged on the phone stays gone until a
 new entity joins it; one dismissed in the Home Assistant UI comes back (without a push)
-the next time its entities change.
+the next time its entities, or their integration's alert, change.
 
 **Example**:
 ```yaml

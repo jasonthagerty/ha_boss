@@ -172,7 +172,9 @@ class TestHABossServiceStart:
             ws_kwargs = mock_websocket_client.call_args.kwargs
             assert ws_kwargs["on_config_entries"] == monitor.handle_entries_event
             assert ws_kwargs["on_config_flows"] == monitor.handle_flows_event
-            assert ws_kwargs["on_config_entries_unavailable"] == monitor.reset
+            assert (
+                ws_kwargs["on_config_entries_unavailable"] == service._on_config_entries_unavailable
+            )
             # WebSocket now uses start() instead of connect() for initialization
             mock_ws.start.assert_called_once()
 
@@ -1848,3 +1850,19 @@ class TestShutdownFlush:
         service.ha_client = AsyncMock()
         await service._stop_components()
         service.ha_client.close.assert_awaited_once()
+
+
+class TestConfigEntriesUnavailable:
+    """Losing integration monitoring resets it and releases held entity-alert pushes."""
+
+    def test_resets_the_monitor_and_releases_held_pushes(self, service: HABossService) -> None:
+        service.config_entry_monitor = MagicMock()
+        service.escalation_manager = MagicMock()
+        service._on_config_entries_unavailable()
+        service.config_entry_monitor.reset.assert_called_once()
+        service.escalation_manager.forget_integration_problems.assert_called_once()
+
+    def test_without_components(self, service: HABossService) -> None:
+        service.config_entry_monitor = None
+        service.escalation_manager = None
+        service._on_config_entries_unavailable()
