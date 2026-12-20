@@ -289,6 +289,26 @@ class HomeAssistantClient:
             await self._ws_command({"type": "config/entity_registry/list"}),
         )
 
+    async def get_device_registry(self) -> list[dict[str, Any]]:
+        """Fetch the device registry (device id → name, ...).
+
+        Returns:
+            List of device registry entries, each with ``id``, ``name`` and
+            ``name_by_user``.
+        """
+        return cast(
+            list[dict[str, Any]],
+            await self._ws_command({"type": "config/device_registry/list"}),
+        )
+
+    async def get_config_entries(self) -> list[dict[str, Any]]:
+        """Fetch all config entries (entry id → domain, title, state, ...).
+
+        Returns:
+            List of config entries, each with ``entry_id``, ``domain`` and ``title``.
+        """
+        return cast(list[dict[str, Any]], await self._ws_command({"type": "config_entries/get"}))
+
     async def get_state(self, entity_id: str) -> dict[str, Any]:
         """Get state for specific entity.
 

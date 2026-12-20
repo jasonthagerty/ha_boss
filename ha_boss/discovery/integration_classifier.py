@@ -48,6 +48,12 @@ class IntegrationClassifier:
         self._domain_iot_class: dict[str, str] = {}
         # entity_id -> (integration domain, config_entry_id or None)
         self._entity_integration: dict[str, tuple[str, str | None]] = {}
+        # entity_id -> device_id (entities attached to a device only)
+        self._entity_device: dict[str, str] = {}
+        # device_id -> display name; config entry id -> title (for grouped alerts)
+        self._device_names: dict[str, str] = {}
+        self._entry_titles: dict[str, str] = {}
+        self._names_warned: set[str] = set()  # lookups whose failure was warned about
 
     async def refresh(self) -> int:
         """Rebuild the entity→iot_class map from HA manifests + entity registry.
@@ -86,9 +92,12 @@ class IntegrationClassifier:
         registry = await self.ha_client.get_entity_registry()
         entity_iot: dict[str, str] = {}
         entity_integration: dict[str, tuple[str, str | None]] = {}
+        entity_device: dict[str, str] = {}
         for entry in registry:
             entity_id = entry.get("entity_id")
             platform = entry.get("platform")
+            if entity_id and entry.get("device_id"):
+                entity_device[entity_id] = entry["device_id"]
             if entity_id and platform:
                 entity_integration[entity_id] = (platform, entry.get("config_entry_id"))
                 iot_class = domain_iot.get(platform)
@@ -98,6 +107,8 @@ class IntegrationClassifier:
         self._domain_iot_class = domain_iot
         self._entity_iot_class = entity_iot
         self._entity_integration = entity_integration
+        self._entity_device = entity_device
+        await self._refresh_names()
 
         cloud_classes = set(self.config.monitoring.cloud_handling.iot_classes)
         cloud_count = sum(1 for c in entity_iot.values() if c in cloud_classes)
@@ -107,6 +118,51 @@ class IntegrationClassifier:
         )
 
         return len(entity_iot)
+
+    async def _refresh_names(self) -> None:
+        """Refresh device names and config entry titles (best effort, keeps last-known)."""
+        try:
+            self._device_names = {
+                d["id"]: d.get("name_by_user") or d.get("name") or d["id"]
+                for d in await self.ha_client.get_device_registry()
+                if d.get("id")
+            }
+            self._names_warned.discard("devices")
+        except Exception as e:
+            self._warn_names("devices", f"Failed to fetch the device registry: {e}")
+        try:
+            self._entry_titles = {
+                e["entry_id"]: e.get("title") or e.get("domain") or e["entry_id"]
+                for e in await self.ha_client.get_config_entries()
+                if e.get("entry_id")
+            }
+            self._names_warned.discard("entries")
+        except Exception as e:
+            self._warn_names("entries", f"Failed to fetch config entries: {e}")
+
+    def _warn_names(self, lookup: str, message: str) -> None:
+        """Warn when a name lookup starts failing, then log at debug until it succeeds."""
+        message += " (keeping the last-known names)"
+        if lookup in self._names_warned:
+            logger.debug(message)
+        else:
+            self._names_warned.add(lookup)
+            logger.warning(message)
+
+    def device_for(self, entity_id: str) -> tuple[str, str] | None:
+        """Return (device_id, device name) for an entity attached to a device, else None."""
+        device_id = self._entity_device.get(entity_id)
+        if device_id is None:
+            return None
+        return device_id, self._device_names.get(device_id, device_id)
+
+    def config_entry_for(self, entity_id: str) -> tuple[str, str] | None:
+        """Return (config entry id, entry title) for an entity's config entry, else None."""
+        integration = self._entity_integration.get(entity_id)
+        if integration is None or integration[1] is None:
+            return None
+        entry_id = integration[1]
+        return entry_id, self._entry_titles.get(entry_id, integration[0])
 
     def iot_class_for(self, entity_id: str) -> str | None:
         """Return the iot_class for an entity, or None if unknown."""

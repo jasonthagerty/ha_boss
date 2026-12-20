@@ -11,6 +11,7 @@ from ha_boss.notifications import (
     NotificationSeverity,
     NotificationType,
 )
+from ha_boss.notifications.alert_groups import AlertGrouper
 
 logger = logging.getLogger(__name__)
 
@@ -31,12 +32,16 @@ class NotificationEscalator:
     ) -> None:
         self.config = config
         self.notification_manager = notification_manager
+        self.alert_grouper = AlertGrouper(config, notification_manager)
 
     async def notify_issue_detected(
         self,
         health_issue: HealthIssue,
     ) -> None:
-        """Send notification about a detected issue.
+        """Queue the alert for an entity whose issue outlasted its grace period.
+
+        Sent by the next :meth:`flush_issue_alerts`, grouped with other unhealthy
+        entities of the same device or integration (see ``alert_groups``).
 
         Args:
             health_issue: Health issue that was detected
@@ -44,32 +49,15 @@ class NotificationEscalator:
         if not self.config.notifications.on_issue_detected:
             logger.debug("Issue-detected notifications are disabled")
             return
+        self.alert_grouper.add(health_issue)
 
-        context = NotificationContext(
-            notification_type=NotificationType.ISSUE_DETECTED,
-            severity=NotificationSeverity.WARNING,
-            entity_id=health_issue.entity_id,
-            friendly_name=health_issue.friendly_name,
-            issue_type=health_issue.issue_type,
-            detected_at=health_issue.detected_at,
-            extra=(
-                {"integration_url": health_issue.integration_url}
-                if health_issue.integration_url
-                else None
-            ),
-        )
+    async def flush_issue_alerts(self, *, force: bool = False) -> None:
+        """Send queued entity alerts and clear recovered ones (grouped).
 
-        # Cloud (internet-dependent) entities flap on external availability we
-        # cannot fix — keep them off mobile push; HA/CLI still fire.
-        channels = None
-        if health_issue.is_cloud and self.config.monitoring.cloud_handling.suppress_mobile_push:
-            channels = [NotificationChannel.CLI, NotificationChannel.HOME_ASSISTANT]
-            logger.debug(
-                f"Cloud entity {health_issue.entity_id}: suppressing mobile push (HA/CLI only)"
-            )
-
-        await self.notification_manager.notify(context, channels=channels)
-        logger.info(f"Sent issue-detected notification for {health_issue.entity_id}")
+        Args:
+            force: Don't wait for alerts to stop changing first
+        """
+        await self.alert_grouper.flush(force=force)
 
     async def notify_config_entry_problem(
         self, problem: ConfigEntryProblem, *, replace: bool = False
@@ -165,19 +153,17 @@ class NotificationEscalator:
         logger.info("Sent connection-error notification")
 
     async def dismiss_issue_detected(self, entity_id: str) -> None:
-        """Clear a prior issue-detected notification without sending a recovery alert.
+        """Drop an entity's alert without sending a recovery alert.
 
-        Used by monitor-and-notify mode on recovery: dismisses the
-        issue-detected notification (and re-arms its mobile push) but does NOT
-        emit a recovery notification, so users who only enabled
-        ``on_issue_detected`` are not sent alerts they did not configure.
+        Used on recovery and when an entity stops being monitored. The next
+        :meth:`flush_issue_alerts` removes it from its group's alert, or dismisses the
+        alert once nothing is left in it. No recovery notification is sent, so users
+        who only enabled ``on_issue_detected`` aren't sent alerts they didn't ask for.
 
         Args:
-            entity_id: Entity that recovered.
+            entity_id: Entity that recovered or is no longer monitored.
         """
-        issue_notification_id = f"haboss_issue_detected_{entity_id.replace('.', '_')}"
-        await self.notification_manager.dismiss(issue_notification_id)
-        logger.debug(f"Cleared issue-detected notification for {entity_id}")
+        self.alert_grouper.remove(entity_id)
 
 
 async def create_notification_escalator(

@@ -39,6 +39,14 @@ logger = logging.getLogger(__name__)
 # How often the config entry monitor applies grace periods (well below any grace)
 CONFIG_ENTRY_CHECK_SECONDS = 30
 
+# How often queued entity alerts are sent (grouped); each send also waits for them
+# to stop changing for alert_groups.QUIET_PERIOD
+ISSUE_ALERT_FLUSH_SECONDS = 5
+
+# How long shutdown waits to send entity alerts still queued (well inside Docker's
+# default 10 s stop grace period)
+FINAL_FLUSH_TIMEOUT_SECONDS = 5
+
 _ONE_DAY = 86400.0
 
 # Retry backoff for an entity discovery that failed at startup: first retry after
@@ -517,6 +525,8 @@ class HABossService:
         if self.config_entry_monitor is not None:
             self._spawn(self._periodic_config_entry_check(), "periodic_config_entry_check")
 
+        self._spawn(self._periodic_issue_alert_flush(), "periodic_issue_alert_flush")
+
         if self.config.heartbeat.enabled:
             self._spawn(self._periodic_heartbeat(), "periodic_heartbeat")
 
@@ -552,6 +562,18 @@ class HABossService:
             return True
 
         await self._run_periodic("config entry check", CONFIG_ENTRY_CHECK_SECONDS, run_once)
+
+    async def _periodic_issue_alert_flush(self) -> None:
+        """Send queued entity alerts, grouped by device and integration."""
+
+        async def run_once() -> bool:
+            escalation_manager = self.escalation_manager
+            if escalation_manager is None:
+                return False
+            await escalation_manager.flush_issue_alerts()
+            return True
+
+        await self._run_periodic("issue alert flush", ISSUE_ALERT_FLUSH_SECONDS, run_once)
 
     async def _on_config_entry_problem(
         self, problem: ConfigEntryProblem, previous: ConfigEntryProblem | None
@@ -1220,6 +1242,16 @@ class HABossService:
                 await self.health_monitor.stop()
             except Exception as e:
                 logger.error(f"Error stopping health monitor: {e}")
+
+        # Send entity alerts still queued (the periodic flush is stopped by now)
+        if self.escalation_manager and self.ha_client:
+            try:
+                await asyncio.wait_for(
+                    self.escalation_manager.flush_issue_alerts(force=True),
+                    timeout=FINAL_FLUSH_TIMEOUT_SECONDS,
+                )
+            except Exception as e:
+                logger.error(f"Error sending queued alerts during shutdown: {e}")
 
         if self.ha_client:
             try:

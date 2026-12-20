@@ -44,17 +44,20 @@ healthcheck).
   subscriptions), `config_entry_monitor` (integration failure/reauth alerts),
   `action_verifier`.
 - `discovery/` — `entity_discovery` (auto-discovery from automations/scenes/scripts),
-  `integration_classifier` (entity → integration domain/config entry + `iot_class`
-  via HA entity registry + manifests: cloud detection and alert integration links).
+  `integration_classifier` (entity → integration domain/config entry/device + `iot_class`
+  via HA entity/device registries, config entries + manifests: cloud detection, alert
+  integration links and alert grouping).
 - `notifications/` — `manager` (HA persistent + CLI + mobile-push channels),
-  `templates`, `escalation` (`NotificationEscalator`, the notify facade).
+  `templates`, `escalation` (`NotificationEscalator`, the notify facade), `alert_groups`
+  (`AlertGrouper`: entity alerts grouped per device, rolled up per config entry).
 - `service/` — `main.py` orchestration (`HABossService`).
 - `cli/` — Typer CLI (`haboss`): `start`, `status`, `init`, `config`, `db`.
 
 Flow: WebSocket → StateTracker (discovery-scoped) → HealthMonitor → (after grace)
-NotificationEscalator → HA persistent notification + optional mobile push.
-`HealthIssue.is_cloud` (set by the classifier) makes the monitor use a longer grace
-and the escalator drop mobile push for cloud entities.
+NotificationEscalator → AlertGrouper (queues; a 5 s periodic flush sends one alert per
+device / rolled-up config entry, updated in place) → HA persistent notification +
+optional mobile push. `HealthIssue.is_cloud` (set by the classifier) makes the monitor
+use a longer grace and drops mobile push for all-cloud groups.
 Integrations: WebSocket `config_entries/subscribe` + `config_entries/flow/subscribe`
 → ConfigEntryMonitor (failed states + reauth flows, checked every 30 s) → (after
 grace) NotificationEscalator. Both subscriptions resend a snapshot on reconnect.

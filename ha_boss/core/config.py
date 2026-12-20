@@ -483,6 +483,26 @@ class MonitoringConfig(RemovedKeysMixin, ConfigSection):
         return any(fnmatch.fnmatch(entity_id, pattern) for pattern in self.stale_entities)
 
 
+class AlertGroupingConfig(ConfigSection):
+    """Grouping of entity alerts by device and integration."""
+
+    enabled: bool = Field(
+        default=True,
+        description=(
+            "One alert per device for its unhealthy entities, rolled up to one alert per "
+            "integration (config entry) when several of its devices are unhealthy"
+        ),
+    )
+    integration_min_devices: int = Field(
+        default=3,
+        description=(
+            "Roll a config entry's alerts up into one once this many of its devices (or "
+            "device-less entities) are unhealthy at the same time"
+        ),
+        ge=2,
+    )
+
+
 class NotificationsConfig(RemovedKeysMixin, ConfigSection):
     """Notification configuration."""
 
@@ -500,6 +520,10 @@ class NotificationsConfig(RemovedKeysMixin, ConfigSection):
             "push alerts to; empty = mobile push disabled. May be supplied via a "
             "${ENV_VAR} placeholder so the value can live in .env"
         ),
+    )
+    grouping: AlertGroupingConfig = Field(
+        default_factory=AlertGroupingConfig,
+        description="Group entity alerts by device and integration",
     )
 
     @field_validator("mobile_push_services", mode="after")

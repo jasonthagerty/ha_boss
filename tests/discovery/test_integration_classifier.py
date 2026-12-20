@@ -205,3 +205,78 @@ async def test_is_cloud_domain() -> None:
     )
     await disabled.refresh()
     assert disabled.is_cloud_domain("plex") is False
+
+
+@pytest.mark.asyncio
+async def test_device_and_config_entry_lookups() -> None:
+    registry = [
+        {"entity_id": "light.hexa", "platform": "mqtt", "config_entry_id": "e1", "device_id": "d1"},
+        {"entity_id": "sensor.loose", "platform": "template", "config_entry_id": None},
+    ]
+    classifier = _make_classifier(manifests=_MANIFESTS, registry=registry)
+    classifier.ha_client.get_device_registry = AsyncMock(
+        return_value=[{"id": "d1", "name": "Glide Hexa", "name_by_user": None}]
+    )
+    classifier.ha_client.get_config_entries = AsyncMock(
+        return_value=[{"entry_id": "e1", "domain": "mqtt", "title": "core-mosquitto"}]
+    )
+    await classifier.refresh()
+
+    assert classifier.device_for("light.hexa") == ("d1", "Glide Hexa")
+    assert classifier.config_entry_for("light.hexa") == ("e1", "core-mosquitto")
+    assert classifier.device_for("sensor.loose") is None
+    assert classifier.config_entry_for("sensor.loose") is None
+    assert classifier.device_for("sensor.unknown") is None
+
+
+@pytest.mark.asyncio
+async def test_name_lookups_survive_registry_failures() -> None:
+    """Device names / entry titles fall back to the id / domain, and keep last-known."""
+    registry = [
+        {"entity_id": "light.hexa", "platform": "mqtt", "config_entry_id": "e1", "device_id": "d1"}
+    ]
+    classifier = _make_classifier(manifests=_MANIFESTS, registry=registry)
+    classifier.ha_client.get_device_registry = AsyncMock(side_effect=RuntimeError("boom"))
+    classifier.ha_client.get_config_entries = AsyncMock(side_effect=RuntimeError("boom"))
+    await classifier.refresh()
+    assert classifier.device_for("light.hexa") == ("d1", "d1")
+    assert classifier.config_entry_for("light.hexa") == ("e1", "mqtt")
+
+    classifier.ha_client.get_device_registry = AsyncMock(
+        return_value=[{"id": "d1", "name": "Hexa", "name_by_user": "Glide Hexa"}]
+    )
+    await classifier.refresh()
+    assert classifier.device_for("light.hexa") == ("d1", "Glide Hexa")
+    classifier.ha_client.get_device_registry = AsyncMock(side_effect=RuntimeError("boom"))
+    await classifier.refresh()
+    assert classifier.device_for("light.hexa") == ("d1", "Glide Hexa")
+
+
+@pytest.mark.asyncio
+async def test_name_lookup_failure_warns_once(caplog: pytest.LogCaptureFixture) -> None:
+    import logging
+
+    classifier = _make_classifier(manifests=_MANIFESTS, registry=[])
+    classifier.ha_client.get_device_registry = AsyncMock(side_effect=RuntimeError("boom"))
+    classifier.ha_client.get_config_entries = AsyncMock(return_value=[])
+    caplog.set_level(logging.DEBUG, logger="ha_boss.discovery.integration_classifier")
+    await classifier.refresh()
+    await classifier.refresh()
+    warnings = [r for r in caplog.records if "device registry" in r.getMessage()]
+    assert [r.levelno for r in warnings] == [logging.WARNING, logging.DEBUG]
+
+    # Each lookup warns for itself, and again after a success
+    classifier.ha_client.get_config_entries = AsyncMock(side_effect=RuntimeError("boom"))
+    classifier.ha_client.get_device_registry = AsyncMock(return_value=[])
+    await classifier.refresh()
+    classifier.ha_client.get_device_registry = AsyncMock(side_effect=RuntimeError("boom"))
+    caplog.clear()
+    await classifier.refresh()
+    assert {
+        (r.levelno, "device" in r.getMessage())
+        for r in caplog.records
+        if "Failed" in r.getMessage()
+    } == {
+        (logging.WARNING, True),
+        (logging.DEBUG, False),
+    }

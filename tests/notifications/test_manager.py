@@ -700,3 +700,72 @@ def test_persisted_notification_ids_are_unchanged(
         notification_manager.notification_id_for(HABossService._discovery_failure_context())
         == "haboss_self_check_entity_discovery"
     )
+
+
+class TestGroupingSupport:
+    """Manager helpers used by the alert grouper."""
+
+    def _context(self, **extra: object) -> NotificationContext:
+        return NotificationContext(
+            notification_type=NotificationType.ISSUE_DETECTED,
+            severity=NotificationSeverity.WARNING,
+            entity_id="light.hexa",
+            issue_type="unavailable",
+            extra={"integration_url": "/config/devices/device/d1", **extra},
+            notification_id="haboss_issue_detected_device_d1",
+        )
+
+    def test_notification_id_override(self, notification_manager: NotificationManager) -> None:
+        assert (
+            notification_manager.notification_id_for(self._context())
+            == "haboss_issue_detected_device_d1"
+        )
+
+    @pytest.mark.asyncio
+    async def test_forget_re_arms_dedup_and_is_showing_tracks_it(
+        self, notification_manager: NotificationManager, mock_ha_client: AsyncMock
+    ) -> None:
+        context = self._context()
+        await notification_manager.notify(context, channels=[NotificationChannel.HOME_ASSISTANT])
+        assert notification_manager.is_showing("haboss_issue_detected_device_d1")
+        await notification_manager.notify(context, channels=[NotificationChannel.HOME_ASSISTANT])
+        assert mock_ha_client.create_persistent_notification.await_count == 1  # deduped
+
+        notification_manager.forget("haboss_issue_detected_device_d1")
+        assert not notification_manager.is_showing("haboss_issue_detected_device_d1")
+        await notification_manager.notify(context, channels=[NotificationChannel.HOME_ASSISTANT])
+        assert mock_ha_client.create_persistent_notification.await_count == 2
+
+    def test_is_showing_in_dry_run(self, mock_config: Config, mock_ha_client: AsyncMock) -> None:
+        mock_config.is_dry_run = True
+        assert NotificationManager(mock_config, mock_ha_client).is_showing("anything")
+
+    @pytest.mark.asyncio
+    async def test_push_uses_the_contexts_tap_hint(self, mock_ha_client: AsyncMock) -> None:
+        manager = NotificationManager(_mobile_config(["notify.mobile_app_phone"]), mock_ha_client)
+        await manager.notify(
+            self._context(tap_hint="Tap to open the device in Home Assistant."),
+            channels=[NotificationChannel.MOBILE],
+        )
+        push = mock_ha_client.call_service.await_args.args[2]
+        assert "Tap to open the device in Home Assistant." in push["message"]
+        assert push["data"]["tag"] == "haboss_issue_detected_device_d1"
+
+    @pytest.mark.asyncio
+    async def test_clear_mobile_never_raises(self, mock_ha_client: AsyncMock) -> None:
+        mock_ha_client.call_service.side_effect = RuntimeError("boom")
+        manager = NotificationManager(_mobile_config(["notify.mobile_app_phone"]), mock_ha_client)
+        await manager.clear_mobile("haboss_issue_detected_device_d1")
+        assert mock_ha_client.call_service.await_args.args[2] == {
+            "message": "clear_notification",
+            "data": {"tag": "haboss_issue_detected_device_d1"},
+        }
+
+
+@pytest.mark.asyncio
+async def test_dismiss_reports_whether_home_assistant_accepted_it(
+    notification_manager: NotificationManager, mock_ha_client: AsyncMock
+) -> None:
+    assert await notification_manager.dismiss("haboss_x") is True
+    mock_ha_client.call_service.side_effect = RuntimeError("HA down")
+    assert await notification_manager.dismiss("haboss_x") is False

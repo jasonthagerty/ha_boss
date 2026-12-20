@@ -14,6 +14,7 @@ class NotificationType(StrEnum):
     ACTION_VERIFICATION_FAILED = "action_verification_failed"
     SELF_CHECK = "self_check"
     INTEGRATION_PROBLEM = "integration_problem"
+    ISSUE_GROUP = "issue_group"
 
 
 class NotificationSeverity(StrEnum):
@@ -43,6 +44,8 @@ class NotificationContext:
         reset_time: Optional reset time for circuit breaker
         stats: Optional statistics dictionary
         extra: Additional context-specific data
+        notification_id: Overrides the notification ID derived from the other
+            fields (e.g. for alerts grouped by device or integration)
     """
 
     notification_type: NotificationType
@@ -59,6 +62,7 @@ class NotificationContext:
     reset_time: datetime | None = None
     stats: dict[str, Any] | None = None
     extra: dict[str, Any] | None = None
+    notification_id: str | None = None
 
 
 _SEVERITY_EMOJI: dict[NotificationSeverity, str] = {
@@ -388,6 +392,65 @@ class IntegrationProblemTemplate(NotificationTemplate):
         return title, "\n".join(lines)
 
 
+class IssueGroupTemplate(NotificationTemplate):
+    """Template for several unhealthy entities alerted together (one device or integration).
+
+    Expects in ``context.extra``: ``group`` (``"device"`` or ``"integration"``), ``name``
+    (device name or integration title), ``members`` (list of dicts with ``entity_id``,
+    ``name``, ``issue_type`` and, for integrations, ``device``) and optionally a
+    link (``integration_url``) with its label (``link_label``).
+    """
+
+    MAX_LISTED = 10
+
+    @staticmethod
+    def render(context: NotificationContext) -> tuple[str, str]:
+        """Render a grouped issue notification.
+
+        Args:
+            context: Notification context
+
+        Returns:
+            Tuple of (title, message)
+        """
+        extra = context.extra or {}
+        members: list[dict[str, Any]] = extra.get("members", [])
+        name = extra.get("name") or "Home Assistant"
+        issue_types = {m.get("issue_type") for m in members}
+        problem = "unavailable" if issue_types <= {"unavailable"} else "unhealthy"
+
+        if extra.get("group") == "integration":
+            devices = {m.get("device") or m.get("entity_id") for m in members}
+            if len(devices) > 1:
+                count = f"{len(devices)} devices"
+            else:
+                count = f"{len(members)} {'entity' if len(members) == 1 else 'entities'}"
+        else:
+            count = f"{len(members)} {'entity' if len(members) == 1 else 'entities'}"
+        title = f"{severity_emoji(context.severity)} {name}: {count} {problem}".strip()
+
+        lines = []
+        if context.detected_at:
+            since = IssueGroupTemplate.format_time_ago(context.detected_at)
+            lines.extend([f"First one since {since}.", ""])
+        listed = sorted(members, key=lambda m: (str(m.get("device") or ""), str(m.get("name"))))
+        for member in listed[: IssueGroupTemplate.MAX_LISTED]:
+            where = f"{member['device']} — " if member.get("device") else ""
+            lines.append(
+                f"- {where}**{member.get('name')}** (`{member.get('entity_id')}`): "
+                f"{member.get('issue_type')}"
+            )
+        if len(listed) > IssueGroupTemplate.MAX_LISTED:
+            lines.append(f"- …and {len(listed) - IssueGroupTemplate.MAX_LISTED} more")
+
+        url = extra.get("integration_url")
+        if url:
+            label = extra.get("link_label") or "Open in Home Assistant"
+            lines.extend(["", f"[{label}]({url})"])
+        lines.extend(["", "Long-press this notification to acknowledge it."])
+        return title, "\n".join(lines)
+
+
 class TemplateRegistry:
     """Registry for mapping notification types to templates."""
 
@@ -397,6 +460,7 @@ class TemplateRegistry:
         NotificationType.ACTION_VERIFICATION_FAILED: ActionVerificationFailedTemplate,
         NotificationType.SELF_CHECK: SelfCheckTemplate,
         NotificationType.INTEGRATION_PROBLEM: IntegrationProblemTemplate,
+        NotificationType.ISSUE_GROUP: IssueGroupTemplate,
     }
 
     @classmethod

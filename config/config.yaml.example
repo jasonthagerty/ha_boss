@@ -136,6 +136,16 @@ notifications:
   mobile_push_services:
     - "${HABOSS_MOBILE_PUSH_SERVICE}"
 
+  # Alert grouping: a device's unhealthy entities share one alert, and once
+  # integration_min_devices devices (or device-less entities) of one integration
+  # (config entry) are unhealthy at once they roll up into one alert for the
+  # integration. Each alert is updated in place as entities join or recover; it pushes
+  # when it appears, and again only for new entities after 30 min without a push.
+  # (enabled: false = one alert per entity, as before.)
+  grouping:
+    enabled: true
+    integration_min_devices: 3
+
   # Optional: Email notifications
   # email:
   #   enabled: false
