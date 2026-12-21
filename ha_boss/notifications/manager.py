@@ -64,6 +64,8 @@ class NotificationManager:
 
         # Track sent mobile pushes separately (no dismiss concept; cleared on recovery)
         self._sent_mobile_notifications: dict[str, NotificationContext] = {}
+        # Ids whose last push reached every configured service (see was_pushed)
+        self._pushed_everywhere: set[str] = set()
 
         # Channel enablement
         self._channels: dict[NotificationChannel, bool] = {
@@ -183,6 +185,7 @@ class NotificationManager:
         # if the dismiss fails, the next notify for this id re-creates the HA
         # notification (same id, so it replaces the old text) instead of skipping it.
         self._sent_mobile_notifications.pop(notification_id, None)
+        self._pushed_everywhere.discard(notification_id)
         self._sent_notifications.pop(notification_id, None)
 
         if channel != NotificationChannel.HOME_ASSISTANT:
@@ -335,6 +338,7 @@ class NotificationManager:
             data["clickAction"] = integration_url
 
         sent_any = False
+        failed_any = False
         for service in services:
             try:
                 await self.ha_client.call_service(
@@ -345,10 +349,15 @@ class NotificationManager:
                 sent_any = True
             except Exception as e:
                 logger.error(f"Failed to send mobile push to {service}: {e}")
+                failed_any = True
 
         if sent_any:
             self._sent_mobile_notifications[notification_id] = context
             logger.info(f"Sent mobile push: {notification_id}")
+        if sent_any and not failed_any:
+            self._pushed_everywhere.add(notification_id)
+        else:
+            self._pushed_everywhere.discard(notification_id)
 
     @staticmethod
     def _notify_service_name(configured: str) -> str:
@@ -392,6 +401,7 @@ class NotificationManager:
         """
         self._sent_notifications.pop(notification_id, None)
         self._sent_mobile_notifications.pop(notification_id, None)
+        self._pushed_everywhere.discard(notification_id)
 
     def is_showing(self, notification_id: str) -> bool:
         """Whether a sent HA notification hasn't been dismissed or acknowledged since.
@@ -407,14 +417,17 @@ class NotificationManager:
         return notification_id in self._sent_notifications
 
     def was_pushed(self, notification_id: str) -> bool:
-        """Whether a mobile push for this notification went out (since its last dismiss).
+        """Whether this notification's push reached every configured mobile service.
+
+        Since its last dismiss or forget. A push that failed on some services doesn't
+        count, so an alert it would cover still pushes to the phones it missed.
 
         Args:
             notification_id: Notification ID to check
         """
         if self.config.is_dry_run:
             return self._channels[NotificationChannel.MOBILE]  # pushes aren't recorded
-        return notification_id in self._sent_mobile_notifications
+        return notification_id in self._pushed_everywhere
 
     async def clear_mobile(self, notification_id: str) -> None:
         """Remove a mobile push from the devices (best effort, never raises).

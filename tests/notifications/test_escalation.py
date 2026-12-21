@@ -569,3 +569,37 @@ async def test_integration_alerts_disabled_never_reach_the_grouper(
         )
     )
     escalator.alert_grouper.integration_problem_alerted.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_integration_alert_sent_across_a_monitoring_reset_is_not_recorded(
+    issue_detect_config, mock_ha_client
+):
+    """Monitoring going away mid-send forgets integration alerts; the late one stays out."""
+    from ha_boss.core.types import ConfigEntryProblem
+
+    escalator = NotificationEscalator(
+        issue_detect_config, NotificationManager(issue_detect_config, mock_ha_client)
+    )
+    escalator.alert_grouper = MagicMock()
+    problem = ConfigEntryProblem(
+        entry_id="e1",
+        domain="mqtt",
+        title="Broker",
+        kind="setup_retry",
+        reason=None,
+        since=datetime.now(UTC),
+    )
+
+    async def reset_mid_send(*args, **kwargs):
+        escalator.forget_integration_problems()
+
+    mock_ha_client.create_persistent_notification.side_effect = reset_mid_send
+    assert await escalator.notify_config_entry_problem(problem)
+    escalator.alert_grouper.forget_integration_problems.assert_called_once()
+    escalator.alert_grouper.integration_problem_alerted.assert_not_called()
+
+    # Alerts sent after the reset count again
+    mock_ha_client.create_persistent_notification.side_effect = None
+    assert await escalator.notify_config_entry_problem(problem)
+    escalator.alert_grouper.integration_problem_alerted.assert_called_once()

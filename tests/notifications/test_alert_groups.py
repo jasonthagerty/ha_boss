@@ -673,3 +673,28 @@ def test_integration_alert_pushed_reports_the_recorded_flag(grouper) -> None:
     assert grouper.integration_alert_pushed("mqtt1")
     grouper.integration_problem_alerted(_problem(), pushed=False)
     assert not grouper.integration_alert_pushed("mqtt1")
+
+
+@pytest.mark.asyncio
+async def test_acknowledged_alert_drops_its_held_push(grouper, manager, ha_client) -> None:
+    from ha_boss.notifications.alert_groups import RELEASE_HOLD
+
+    def pushes() -> list[dict[str, Any]]:
+        return [p for p in _pushes(ha_client) if p["message"] != "clear_notification"]
+
+    grouper.add(_issue("sensor.a", device="a", entry="mqtt1"))
+    grouper.add(_issue("sensor.a2", device="a", entry="mqtt1"))
+    await _flush(grouper)
+    grouper.integration_problem_alerted(_problem(), pushed=True)
+    grouper.add(_issue("sensor.a3", device="a", entry="mqtt1"))
+    await _flush(grouper, T0 + REPUSH_AFTER + timedelta(minutes=1))
+    assert len(pushes()) == 1  # the re-push is held
+    await manager.handle_notification_action("HABOSS_ACK::haboss_issue_detected_device_a")
+    created = len(_created(ha_client))
+
+    grouper.integration_problem_resolved("mqtt1")
+    resolved = datetime.now(UTC)
+    await _flush(grouper, resolved + RELEASE_HOLD + timedelta(seconds=1))
+    await _flush(grouper, resolved + RELEASE_HOLD + timedelta(seconds=10))
+    assert len(pushes()) == 1
+    assert len(_created(ha_client)) == created  # not brought back either

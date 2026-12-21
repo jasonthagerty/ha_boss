@@ -33,6 +33,9 @@ class NotificationEscalator:
         self.config = config
         self.notification_manager = notification_manager
         self.alert_grouper = AlertGrouper(config, notification_manager)
+        # Bumped when integration monitoring becomes unavailable: an integration alert
+        # sent across that doesn't count as up (see notify_config_entry_problem)
+        self._integration_epoch = 0
 
     async def notify_issue_detected(
         self,
@@ -81,6 +84,7 @@ class NotificationEscalator:
             return True
 
         context = self._config_entry_context(problem)
+        epoch = self._integration_epoch
         if replace:
             await self.notification_manager.dismiss(
                 self.notification_manager.notification_id_for(context)
@@ -94,7 +98,9 @@ class NotificationEscalator:
 
         failed = await self.notification_manager.notify(context, channels=channels)
         delivered = NotificationChannel.HOME_ASSISTANT not in failed
-        if delivered or replace:
+        if (delivered or replace) and epoch == self._integration_epoch:
+            # Not if integration monitoring became unavailable during the awaits: that
+            # forgot the integration alerts, and this one must not hold pushes again.
             # Entity alerts it explains say so, and don't push while it's up, if it
             # pushed itself (issue #319). After a failed replace too: the earlier alert
             # did go out and the next check retries this one; the note stays current.
@@ -128,6 +134,7 @@ class NotificationEscalator:
 
     def forget_integration_problems(self) -> None:
         """Integration monitoring became unavailable: stop holding entity-alert pushes."""
+        self._integration_epoch += 1
         self.alert_grouper.forget_integration_problems()
 
     @staticmethod

@@ -205,8 +205,15 @@ class AlertGrouper:
         may_push = self._may_push(issues)
         shown = self._shown.get(key)
         unsynced = key in self._unsynced
-        # A push held back by an integration alert that no longer covers the group
-        release = shown is not None and shown.held and may_push and not covered
+        # A push held back by an integration alert that no longer covers the group,
+        # unless the user acknowledged the alert since
+        release = (
+            shown is not None
+            and shown.held
+            and may_push
+            and not covered
+            and self.notification_manager.is_showing(shown.notification_id)
+        )
         if (
             shown is not None
             and shown.issue_types == issue_types
@@ -224,8 +231,11 @@ class AlertGrouper:
             and not self.notification_manager.is_showing(shown.notification_id)
         ):
             # No new entities and the user dismissed it (e.g. acknowledged on the
-            # phone): don't bring it back to say fewer things are broken.
-            self._shown[key] = replace(shown, members=members, issue_types=issue_types, note=note)
+            # phone): don't bring it back to say fewer things are broken, and drop
+            # any push held back for it.
+            self._shown[key] = replace(
+                shown, members=members, issue_types=issue_types, note=note, held=False
+            )
             return
 
         # Notable: a new alert, a held-back push being released, or new entities joining

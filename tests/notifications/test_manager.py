@@ -796,3 +796,33 @@ def test_was_pushed_in_dry_run_follows_the_mobile_channel(mock_ha_client: AsyncM
     empty = _mobile_config([])
     empty.is_dry_run = True
     assert not NotificationManager(empty, mock_ha_client).was_pushed("anything")
+
+
+@pytest.mark.asyncio
+async def test_was_pushed_needs_every_service(mock_ha_client: AsyncMock) -> None:
+    """A push one phone missed doesn't count: alerts it would cover must still reach it."""
+    manager = NotificationManager(
+        _mobile_config(["notify.mobile_app_a", "notify.mobile_app_b"]), mock_ha_client
+    )
+    context = NotificationContext(
+        notification_type=NotificationType.ISSUE_DETECTED,
+        severity=NotificationSeverity.WARNING,
+        entity_id="light.a",
+        issue_type="unavailable",
+    )
+    notification_id = manager.notification_id_for(context)
+
+    async def call_service(domain, service, data):
+        if service == "mobile_app_b":
+            raise RuntimeError("phone b down")
+
+    mock_ha_client.call_service.side_effect = call_service
+    await manager.notify(context, channels=[NotificationChannel.MOBILE])
+    assert not manager.was_pushed(notification_id)
+
+    manager.forget(notification_id)
+    mock_ha_client.call_service.side_effect = None
+    await manager.notify(context, channels=[NotificationChannel.MOBILE])
+    assert manager.was_pushed(notification_id)
+    manager.forget(notification_id)
+    assert not manager.was_pushed(notification_id)
