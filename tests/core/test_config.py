@@ -966,3 +966,19 @@ def test_resolve_config_path_precedence(tmp_path, monkeypatch):
     monkeypatch.setenv("CONFIG_PATH", str(chosen))
     assert resolve_config_path() == chosen
     assert resolve_config_path("explicit.yaml") == Path("explicit.yaml")
+
+
+def test_repairs_monitoring_defaults_and_validation() -> None:
+    from pydantic import ValidationError
+
+    from ha_boss.core.config import RepairsMonitoringConfig
+
+    repairs = RepairsMonitoringConfig()
+    assert repairs.enabled is True
+    assert repairs.min_severity == "error"
+    assert repairs.grace_period_seconds == 300
+    assert repairs.ignore == []
+    with pytest.raises(ValidationError):
+        RepairsMonitoringConfig(min_severity="info")
+    with pytest.raises(ValidationError):
+        RepairsMonitoringConfig(grace_period_seconds=-1)

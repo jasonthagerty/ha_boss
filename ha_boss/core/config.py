@@ -290,6 +290,31 @@ class ConfigEntryMonitoringConfig(ConfigSection):
     )
 
 
+class RepairsMonitoringConfig(ConfigSection):
+    """Alerts for issues in Home Assistant's Repairs dashboard (Settings -> Repairs)."""
+
+    enabled: bool = Field(
+        default=True,
+        description="Alert when Home Assistant lists a repair issue",
+    )
+    min_severity: Literal["warning", "error", "critical"] = Field(
+        default="error",
+        description=(
+            "Least severe repair issue to alert on. Most warnings are deprecation "
+            "notices; set 'warning' to be alerted on those too"
+        ),
+    )
+    grace_period_seconds: int = Field(
+        default=300,
+        description="How long a repair issue must stay listed before alerting",
+        ge=0,
+    )
+    ignore: list[str] = Field(
+        default_factory=list,
+        description="Integration domains or repair issue IDs never to alert on (fnmatch)",
+    )
+
+
 class MonitoringConfig(RemovedKeysMixin, ConfigSection):
     """Entity monitoring configuration."""
 
@@ -409,6 +434,11 @@ class MonitoringConfig(RemovedKeysMixin, ConfigSection):
     config_entries: ConfigEntryMonitoringConfig = Field(
         default_factory=ConfigEntryMonitoringConfig,
         description="Alerts for failed integrations (config entries) and reauth requests",
+    )
+    # Home Assistant Repairs dashboard alerts
+    repairs: RepairsMonitoringConfig = Field(
+        default_factory=RepairsMonitoringConfig,
+        description="Alerts for issues in Home Assistant's Repairs dashboard",
     )
     # Cloud (internet-dependent) integration handling
     cloud_handling: CloudHandlingConfig = Field(

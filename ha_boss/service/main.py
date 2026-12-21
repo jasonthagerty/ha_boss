@@ -14,9 +14,10 @@ from ha_boss.core.database import Database
 from ha_boss.core.exceptions import (
     DatabaseError,
 )
-from ha_boss.core.types import ConfigEntryProblem, HealthIssue
+from ha_boss.core.types import ConfigEntryProblem, HealthIssue, RepairIssue
 from ha_boss.monitoring.config_entry_monitor import ConfigEntryMonitor
 from ha_boss.monitoring.health_monitor import HealthMonitor
+from ha_boss.monitoring.repairs_monitor import RepairsMonitor
 from ha_boss.monitoring.state_tracker import EntityState, StateTracker
 from ha_boss.monitoring.websocket_client import WebSocketClient
 from ha_boss.notifications.escalation import NotificationEscalator
@@ -38,6 +39,10 @@ logger = logging.getLogger(__name__)
 
 # How often the config entry monitor applies grace periods (well below any grace)
 CONFIG_ENTRY_CHECK_SECONDS = 30
+
+# How often the repairs monitor applies the grace period (it lists the issues again
+# only when Home Assistant reported a change, or every repairs_monitor.FULL_REFRESH)
+REPAIRS_CHECK_SECONDS = 30
 
 # How often queued entity alerts are sent (grouped); each send also waits for them
 # to stop changing for alert_groups.QUIET_PERIOD
@@ -117,6 +122,7 @@ class HABossService:
         self.escalation_manager: NotificationEscalator | None = None
         self.action_verifier: ActionVerifier | None = None
         self.config_entry_monitor: ConfigEntryMonitor | None = None
+        self.repairs_monitor: RepairsMonitor | None = None
         self.deep_selftest: DeepSelfTest | None = None
 
         # time.monotonic() of a failed startup entity discovery; HA Boss monitors
@@ -310,6 +316,14 @@ class HABossService:
                 on_resolved=self._on_config_entry_resolved,
                 is_cloud_domain=classifier.is_cloud_domain if classifier else None,
             )
+        # Repairs monitor (lists issues itself; WebSocket events only prompt it)
+        if self.config.monitoring.repairs.enabled:
+            self.repairs_monitor = RepairsMonitor(
+                config=self.config,
+                ha_client=self.ha_client,
+                on_issue=self._on_repair_issue,
+                on_resolved=self._on_repair_resolved,
+            )
 
         # 11. Connect WebSocket
         logger.info("Connecting to Home Assistant WebSocket...")
@@ -354,6 +368,9 @@ class HABossService:
             ),
             on_config_entries_unavailable=(
                 self._on_config_entries_unavailable if self.config_entry_monitor else None
+            ),
+            on_repairs_updated=(
+                self.repairs_monitor.request_refresh if self.repairs_monitor else None
             ),
         )
         if self.deep_selftest is not None:
@@ -525,6 +542,9 @@ class HABossService:
         if self.config_entry_monitor is not None:
             self._spawn(self._periodic_config_entry_check(), "periodic_config_entry_check")
 
+        if self.repairs_monitor is not None:
+            self._spawn(self._periodic_repairs_check(), "periodic_repairs_check")
+
         self._spawn(self._periodic_issue_alert_flush(), "periodic_issue_alert_flush")
 
         if self.config.heartbeat.enabled:
@@ -562,6 +582,41 @@ class HABossService:
             return True
 
         await self._run_periodic("config entry check", CONFIG_ENTRY_CHECK_SECONDS, run_once)
+
+    async def _periodic_repairs_check(self) -> None:
+        """Alert on repair issues past their grace period, periodically.
+
+        Skipped while the WebSocket is down, like the config entry check: Home
+        Assistant is likely restarting, and the reconnect opens a settling window.
+        """
+
+        async def run_once() -> bool:
+            monitor = self.repairs_monitor
+            if monitor is None:
+                return False
+            websocket_client = self.websocket_client
+            if websocket_client is not None and websocket_client.is_connected():
+                await monitor.check()
+            return True
+
+        await self._run_periodic("repairs check", REPAIRS_CHECK_SECONDS, run_once)
+
+    async def _on_repair_issue(self, issue: RepairIssue) -> bool:
+        """Alert on a repair issue that stayed listed.
+
+        Returns:
+            Whether the alert was delivered (False makes the monitor retry it).
+        """
+        escalation_manager = self.escalation_manager
+        if escalation_manager is None:
+            return True
+        return await escalation_manager.notify_repair_issue(issue)
+
+    async def _on_repair_resolved(self, issue: RepairIssue) -> None:
+        """Clear the alert for a repair issue that went away."""
+        escalation_manager = self.escalation_manager
+        if escalation_manager and self.config.notifications.on_issue_detected:
+            await escalation_manager.dismiss_repair_issue(issue)
 
     async def _periodic_issue_alert_flush(self) -> None:
         """Send queued entity alerts, grouped by device and integration."""
@@ -1021,6 +1076,10 @@ class HABossService:
             config_entry_monitor.begin_settling_period(
                 self.config.monitoring.reconnect_settle_seconds
             )
+        repairs_monitor = self.repairs_monitor
+        if repairs_monitor is not None:
+            # Also lists the issues again: changes while disconnected sent no events
+            repairs_monitor.begin_settling_period(self.config.monitoring.reconnect_settle_seconds)
 
         if self.deep_selftest is None:
             return

@@ -22,6 +22,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Fired by Home Assistant when a repair issue is raised, changed or removed
+REPAIRS_UPDATED_EVENT = "repairs_issue_registry_updated"
+
 
 class WebSocketClient:
     """WebSocket client for Home Assistant real-time state monitoring.
@@ -42,6 +45,7 @@ class WebSocketClient:
         on_config_entries: Callable[[list[dict[str, Any]]], None] | None = None,
         on_config_flows: Callable[[list[dict[str, Any]]], None] | None = None,
         on_config_entries_unavailable: Callable[[], None] | None = None,
+        on_repairs_updated: Callable[[], None] | None = None,
     ) -> None:
         """Initialize WebSocket client.
 
@@ -72,6 +76,10 @@ class WebSocketClient:
             on_config_entries_unavailable: Optional callback when Home Assistant
                 refuses either config entry subscription (e.g. a non-admin token),
                 so state from an earlier connection isn't acted on.
+            on_repairs_updated: Optional callback for Home Assistant's
+                ``repairs_issue_registry_updated`` events (a repair issue was raised,
+                changed or removed). Sync: it must only update in-memory state. A
+                refused subscription is logged and doesn't affect the rest.
 
         Raises:
             ConfigurationError: home_assistant.url or home_assistant.token is not set
@@ -96,6 +104,7 @@ class WebSocketClient:
         self.on_config_entries = on_config_entries
         self.on_config_flows = on_config_flows
         self.on_config_entries_unavailable = on_config_entries_unavailable
+        self.on_repairs_updated = on_repairs_updated
 
         # State
         self.ha_version: str | None = None  # From the last successful auth handshake
@@ -283,6 +292,12 @@ class WebSocketClient:
                     await self.on_notification_action(event.get("data", {}))
                 except Exception as e:
                     logger.error(f"Error in on_notification_action callback: {e}", exc_info=True)
+
+            elif event_type == REPAIRS_UPDATED_EVENT and self.on_repairs_updated:
+                try:
+                    self.on_repairs_updated()
+                except Exception as e:
+                    logger.error(f"Error in on_repairs_updated callback: {e}", exc_info=True)
 
         elif msg_type == "pong":
             # Response to ping, ignore
@@ -520,6 +535,13 @@ class WebSocketClient:
         # companion-app notification action taps (acknowledge)
         if self.on_notification_action:
             await self.subscribe_events("mobile_app_notification_action")
+        # Repair issue changes (allowed for any token). Optional: if Home Assistant
+        # refuses it, the repairs monitor still lists the issues every few minutes.
+        if self.on_repairs_updated:
+            try:
+                await self.subscribe_events(REPAIRS_UPDATED_EVENT)
+            except HomeAssistantConnectionError as e:
+                logger.warning(f"{e}; repair issues are checked every 5 minutes instead")
         # Config entry health. Optional: these commands need an admin token, and
         # refusing them must not take down state monitoring. They work as a pair: if
         # either is refused, the other's events are dropped too, so the monitor isn't

@@ -1000,3 +1000,42 @@ async def test_failed_send_does_not_leave_a_handler_behind(ws_client):
     with pytest.raises(OSError):
         await ws_client._subscribe({"type": "config_entries/subscribe"}, lambda changes: None)
     assert ws_client._subscription_handlers == {}
+
+
+@pytest.mark.asyncio
+async def test_repairs_event_prompts_the_callback(mock_config):
+    updated = MagicMock()
+    client = WebSocketClient(mock_config, on_repairs_updated=updated)
+    await client._handle_message(
+        {
+            "id": 1,
+            "type": "event",
+            "event": {
+                "event_type": "repairs_issue_registry_updated",
+                "data": {"action": "create", "domain": "hue", "issue_id": "x"},
+            },
+        }
+    )
+    updated.assert_called_once_with()
+
+
+@pytest.mark.asyncio
+async def test_refused_repairs_subscription_does_not_break_resubscribe(mock_config, caplog):
+    client = WebSocketClient(mock_config, on_repairs_updated=MagicMock())
+    mock_ws = AsyncMock()
+    client._ws = mock_ws
+    mock_ws.send = AsyncMock()
+    mock_ws.recv = AsyncMock(
+        side_effect=[
+            json.dumps({"id": 1, "type": "result", "success": True}),  # state_changed
+            json.dumps(
+                {"id": 2, "type": "result", "success": False, "error": {"code": "unauthorized"}}
+            ),
+        ]
+    )
+
+    await client._resubscribe()
+
+    sent = [json.loads(c.args[0]).get("event_type") for c in mock_ws.send.call_args_list]
+    assert sent == ["state_changed", "repairs_issue_registry_updated"]
+    assert "repair issues are checked every 5 minutes instead" in caplog.text

@@ -27,6 +27,9 @@ container, has no web UI, and makes no changes to your Home Assistant.
   with a link straight to it. Watches every integration, not only the ones your
   automations use; disabled entries and ignored discoveries are skipped
   (`monitoring.config_entries`).
+- **🛠️ Repairs** — pushes the issues Home Assistant lists under Settings → Repairs
+  (error and critical by default), with a tap through to the Repairs dashboard
+  (`monitoring.repairs`).
 - **☁️ Cloud-aware** — internet-dependent integrations (manifest `iot_class` of
   `cloud_polling`/`cloud_push`, e.g. PlayStation Network, Plex, Life360) get a
   longer grace and no mobile push, so external blips don't page you.

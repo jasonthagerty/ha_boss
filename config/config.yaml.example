@@ -123,6 +123,15 @@ monitoring:
     grace_period_seconds: 300
     ignore: []                  # integration domains or config entry IDs (fnmatch)
 
+  # Alert on issues Home Assistant lists under Settings -> Repairs (persistent
+  # notification + mobile push linking to the Repairs dashboard). Issues ignored in
+  # Home Assistant are skipped. Most warnings are deprecation notices.
+  repairs:
+    enabled: true
+    min_severity: error         # warning | error | critical
+    grace_period_seconds: 300
+    ignore: []                  # integration domains or repair issue IDs (fnmatch)
+
 notifications:
   # Alert when a monitored entity goes unavailable/unknown or stale (after its
   # grace period). This is HA Boss's main job — leave it on.

@@ -167,6 +167,26 @@ One alert per config entry: a reauth request wins over a failed state, the alert
 replaced if the problem changes (e.g. retrying setup → needs re-authentication), and
 it is cleared, without a recovery notification, once the entry is healthy again.
 
+**Repair issue alerts** (`monitoring.repairs`): alert when Home Assistant lists an
+issue in its Repairs dashboard (Settings → Repairs), e.g. a device that needs
+attention or a setup that breaks in a coming release. HA Boss lists the issues when
+Home Assistant reports a change, on every reconnect, and at least every 5 minutes.
+
+| Setting | Type | Default | Range | Description |
+|---------|------|---------|-------|-------------|
+| `enabled` | boolean | `true` | - | Alert on repair issues |
+| `min_severity` | string | `error` | `warning`, `error`, `critical` | Least severe issue to alert on. Most warnings are deprecation notices; set `warning` to be alerted on those too |
+| `grace_period_seconds` | integer | `300` | ≥ 0 | How long an issue must stay listed before alerting |
+| `ignore` | list[string] | `[]` | glob patterns | Integration domains (the one that raised the issue, or the one it is about) or repair issue IDs never to alert on |
+
+One alert per issue, as a Home Assistant persistent notification and mobile push
+that open the Repairs dashboard. It goes out once. Its Home Assistant notification is
+cleared, without a recovery notification, when you ignore the issue in Home Assistant,
+or 5 minutes after Home Assistant stops listing it (most issues disappear while Home
+Assistant restarts until their integration raises them again). Issues you ignored in
+Home Assistant are never alerted. An issue still listed when HA Boss restarts is
+alerted again.
+
 **Default Exclusions**:
 ```yaml
 monitoring:

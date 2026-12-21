@@ -425,3 +425,57 @@ def test_issue_group_template_integration_with_one_device() -> None:
     assert title == "⚠️ core-mosquitto: 2 entities unhealthy"
     assert "- Hexa — **H1** (`light.h1`): stale" in message
     assert "](" not in message  # no link without a URL
+
+
+def test_repair_issue_template() -> None:
+    from ha_boss.notifications.templates import RepairIssueTemplate
+
+    context = NotificationContext(
+        notification_type=NotificationType.REPAIR_ISSUE,
+        severity=NotificationSeverity.ERROR,
+        detected_at=datetime.now(UTC) - timedelta(hours=2),
+        extra={
+            "title": "Device configuration file changed: Front Door Lock",
+            "domain": "zwave_js",
+            "is_fixable": True,
+            "integration_url": "/config/repairs",
+            "breaks_in_ha_version": "2027.3.0",
+            "learn_more_url": "https://example.org/docs",
+        },
+    )
+    title, message = RepairIssueTemplate.render(context)
+    assert title == "🛑 Repair: Device configuration file changed: Front Door Lock"
+    assert "Raised by the `zwave_js` integration 2 hours ago. Severity: **error**." in message
+    assert "Breaks in Home Assistant 2027.3.0." in message
+    assert (
+        "[Open Repairs in Home Assistant](/config/repairs) to fix it · "
+        "[learn more](https://example.org/docs)"
+    ) in message
+
+
+def test_repair_issue_template_minimal() -> None:
+    from ha_boss.notifications.templates import RepairIssueTemplate
+
+    context = NotificationContext(
+        notification_type=NotificationType.REPAIR_ISSUE,
+        severity=NotificationSeverity.CRITICAL,
+        extra={"title": "Database corrupt", "integration_url": "/config/repairs"},
+    )
+    title, message = RepairIssueTemplate.render(context)
+    assert title == "🚨 Repair: Database corrupt"
+    assert "Raised. Severity: **critical**." in message
+    assert "to see details" in message
+    assert "Breaks in" not in message
+    assert "learn more" not in message
+
+
+def test_repair_issue_template_names_the_integration_it_is_about() -> None:
+    from ha_boss.notifications.templates import RepairIssueTemplate
+
+    context = NotificationContext(
+        notification_type=NotificationType.REPAIR_ISSUE,
+        severity=NotificationSeverity.ERROR,
+        extra={"title": "Orphan", "domain": "homeassistant", "issue_domain": "huesyncbox"},
+    )
+    _, message = RepairIssueTemplate.render(context)
+    assert "Raised by the `homeassistant` integration about `huesyncbox`." in message

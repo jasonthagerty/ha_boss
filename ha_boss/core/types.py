@@ -13,6 +13,10 @@ from urllib.parse import quote
 REAUTH = "reauth"
 # ConfigEntryProblem kinds alerted at ERROR severity (the rest are WARNING)
 ERROR_KINDS = frozenset({REAUTH, "setup_error", "migration_error"})
+# Home Assistant repair issue severities, least to most severe
+REPAIR_SEVERITIES = ("warning", "error", "critical")
+# Relative HA frontend URL of the Repairs dashboard
+REPAIRS_URL = "/config/repairs"
 
 
 class HealthIssue:
@@ -99,3 +103,35 @@ class ConfigEntryProblem:
             f"/config/integrations/integration/{quote(self.domain, safe='')}"
             f"?config_entry={quote(self.entry_id, safe='')}"
         )
+
+
+@dataclass(frozen=True)
+class RepairIssue:
+    """An issue listed in Home Assistant's Repairs dashboard.
+
+    Attributes:
+        domain: Integration that raised it (e.g. ``"homeassistant"``)
+        issue_id: Its ID, unique per domain
+        severity: One of :data:`REPAIR_SEVERITIES`
+        title: Its title as Home Assistant shows it (English)
+        issue_domain: Integration the issue is about, when not the one that raised it
+        created: When Home Assistant raised it, if known
+        is_fixable: Whether Home Assistant offers a fix for it in the Repairs dashboard
+        breaks_in_ha_version: Home Assistant version in which it starts breaking things
+        learn_more_url: Link to more details, if the integration gave one
+    """
+
+    domain: str
+    issue_id: str
+    severity: str
+    title: str
+    issue_domain: str | None = None
+    created: datetime | None = None
+    is_fixable: bool = False
+    breaks_in_ha_version: str | None = None
+    learn_more_url: str | None = None
+
+    @property
+    def key(self) -> tuple[str, str]:
+        """(domain, issue_id): what identifies the issue in Home Assistant."""
+        return (self.domain, self.issue_id)
