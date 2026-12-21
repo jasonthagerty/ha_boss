@@ -1,7 +1,7 @@
 """Tests for notification escalation."""
 
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -446,3 +446,160 @@ async def test_kind_change_while_ha_unreachable_still_updates_the_text(mock_ha_c
     assert await escalator.notify_config_entry_problem(reauth) is True
     last = mock_ha_client.create_persistent_notification.await_args.kwargs
     assert last["title"] == "🛑 Hue Bridge needs re-authentication"
+
+
+@pytest.mark.asyncio
+async def test_integration_alert_lifecycle_reaches_the_grouper(issue_detect_config, mock_ha_client):
+    """A delivered integration alert covers entity alerts; clearing it releases them."""
+    from ha_boss.core.types import ConfigEntryProblem
+
+    escalator = NotificationEscalator(
+        issue_detect_config, NotificationManager(issue_detect_config, mock_ha_client)
+    )
+    escalator.alert_grouper = MagicMock()
+    problem = ConfigEntryProblem(
+        entry_id="e1",
+        domain="mqtt",
+        title="Broker",
+        kind="setup_error",
+        reason=None,
+        since=datetime.now(UTC),
+    )
+
+    mock_ha_client.create_persistent_notification.side_effect = RuntimeError("HA down")
+    assert await escalator.notify_config_entry_problem(problem) is False
+    escalator.alert_grouper.integration_problem_alerted.assert_not_called()
+
+    mock_ha_client.create_persistent_notification.side_effect = None
+    assert await escalator.notify_config_entry_problem(problem) is True
+    escalator.alert_grouper.integration_problem_alerted.assert_called_once_with(
+        problem, pushed=False  # no mobile push configured in this fixture
+    )
+
+    await escalator.dismiss_config_entry_problem(problem)
+    escalator.alert_grouper.integration_problem_resolved.assert_called_once_with("e1")
+
+    escalator.forget_integration_problems()
+    escalator.alert_grouper.forget_integration_problems.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_integration_alert_holds_entity_pushes_only_if_it_pushed(mock_ha_client):
+    """The grouper learns whether the integration alert's mobile push went out."""
+    from ha_boss.core.config import HomeAssistantConfig, NotificationsConfig
+    from ha_boss.core.types import ConfigEntryProblem
+
+    config = Config(
+        home_assistant=HomeAssistantConfig(url="http://ha:8123", token="t"),
+        notifications=NotificationsConfig(mobile_push_services=["notify.mobile_app_phone"]),
+        mode="production",
+    )
+    escalator = NotificationEscalator(config, NotificationManager(config, mock_ha_client))
+    escalator.alert_grouper = MagicMock()
+
+    def problem(kind: str) -> ConfigEntryProblem:
+        return ConfigEntryProblem(
+            entry_id="e1",
+            domain="mqtt",
+            title="Broker",
+            kind=kind,
+            reason=None,
+            since=datetime.now(UTC),
+        )
+
+    async def call_service(domain, service, data):
+        if domain == "notify":
+            raise RuntimeError("push service down")
+
+    mock_ha_client.call_service.side_effect = call_service
+    await escalator.notify_config_entry_problem(problem("setup_retry"))
+    assert escalator.alert_grouper.integration_problem_alerted.call_args.kwargs == {"pushed": False}
+
+    mock_ha_client.call_service.side_effect = None
+    replacement = problem("reauth")
+    await escalator.notify_config_entry_problem(replacement, replace=True)
+    escalator.alert_grouper.integration_problem_alerted.assert_called_with(replacement, pushed=True)
+
+
+@pytest.mark.asyncio
+async def test_failed_replace_still_updates_the_grouper(issue_detect_config, mock_ha_client):
+    from ha_boss.core.types import ConfigEntryProblem
+
+    escalator = NotificationEscalator(
+        issue_detect_config, NotificationManager(issue_detect_config, mock_ha_client)
+    )
+    escalator.alert_grouper = MagicMock()
+    mock_ha_client.create_persistent_notification.side_effect = RuntimeError("HA down")
+    replacement = ConfigEntryProblem(
+        entry_id="e1",
+        domain="mqtt",
+        title="Broker",
+        kind="reauth",
+        reason=None,
+        since=datetime.now(UTC),
+    )
+    escalator.alert_grouper.integration_alert_pushed.return_value = True
+    assert await escalator.notify_config_entry_problem(replacement, replace=True) is False
+    # The earlier alert's push counts: the replace's own push attempt didn't happen
+    escalator.alert_grouper.integration_problem_alerted.assert_called_once_with(
+        replacement, pushed=True
+    )
+    escalator.alert_grouper.integration_alert_pushed.assert_called_once_with("e1")
+
+
+@pytest.mark.asyncio
+async def test_integration_alerts_disabled_never_reach_the_grouper(
+    issue_detect_config, mock_ha_client
+):
+    from ha_boss.core.types import ConfigEntryProblem
+
+    issue_detect_config.notifications.on_issue_detected = False
+    escalator = NotificationEscalator(
+        issue_detect_config, NotificationManager(issue_detect_config, mock_ha_client)
+    )
+    escalator.alert_grouper = MagicMock()
+    await escalator.notify_config_entry_problem(
+        ConfigEntryProblem(
+            entry_id="e1",
+            domain="mqtt",
+            title="Broker",
+            kind="reauth",
+            reason=None,
+            since=datetime.now(UTC),
+        )
+    )
+    escalator.alert_grouper.integration_problem_alerted.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_integration_alert_sent_across_a_monitoring_reset_is_not_recorded(
+    issue_detect_config, mock_ha_client
+):
+    """Monitoring going away mid-send forgets integration alerts; the late one stays out."""
+    from ha_boss.core.types import ConfigEntryProblem
+
+    escalator = NotificationEscalator(
+        issue_detect_config, NotificationManager(issue_detect_config, mock_ha_client)
+    )
+    escalator.alert_grouper = MagicMock()
+    problem = ConfigEntryProblem(
+        entry_id="e1",
+        domain="mqtt",
+        title="Broker",
+        kind="setup_retry",
+        reason=None,
+        since=datetime.now(UTC),
+    )
+
+    async def reset_mid_send(*args, **kwargs):
+        escalator.forget_integration_problems()
+
+    mock_ha_client.create_persistent_notification.side_effect = reset_mid_send
+    assert await escalator.notify_config_entry_problem(problem)
+    escalator.alert_grouper.forget_integration_problems.assert_called_once()
+    escalator.alert_grouper.integration_problem_alerted.assert_not_called()
+
+    # Alerts sent after the reset count again
+    mock_ha_client.create_persistent_notification.side_effect = None
+    assert await escalator.notify_config_entry_problem(problem)
+    escalator.alert_grouper.integration_problem_alerted.assert_called_once()

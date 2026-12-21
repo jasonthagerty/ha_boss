@@ -199,6 +199,10 @@ class IssueDetectedTemplate(NotificationTemplate):
         else:
             lines.append(f"Status: **{issue}**.")
 
+        note = (context.extra or {}).get("note")
+        if note:
+            lines.extend(["", note])
+
         integration_url = (context.extra or {}).get("integration_url")
         if integration_url:
             lines.extend(
@@ -337,7 +341,7 @@ class SelfCheckTemplate(NotificationTemplate):
 
 
 # Config entry problem kind -> title phrasing
-_INTEGRATION_PHRASING: dict[str, str] = {
+INTEGRATION_PHRASING: dict[str, str] = {
     "reauth": "needs re-authentication",
     "setup_error": "failed to set up",
     "setup_retry": "isn't ready (retrying setup)",
@@ -368,7 +372,7 @@ class IntegrationProblemTemplate(NotificationTemplate):
         domain = extra.get("domain", "")
         name = context.integration_name or domain or "Integration"
         kind = context.issue_type or "setup_error"
-        phrasing = _INTEGRATION_PHRASING.get(kind, f"has a problem ({kind})")
+        phrasing = INTEGRATION_PHRASING.get(kind, f"has a problem ({kind})")
         title = f"{severity_emoji(context.severity)} {name} {phrasing}".strip()
 
         lines = [f"**{name}** (`{domain}` integration)"]
@@ -442,6 +446,9 @@ class IssueGroupTemplate(NotificationTemplate):
             )
         if len(listed) > IssueGroupTemplate.MAX_LISTED:
             lines.append(f"- …and {len(listed) - IssueGroupTemplate.MAX_LISTED} more")
+
+        if extra.get("note"):
+            lines.extend(["", extra["note"]])
 
         url = extra.get("integration_url")
         if url:

@@ -61,6 +61,9 @@ use a longer grace and drops mobile push for all-cloud groups.
 Integrations: WebSocket `config_entries/subscribe` + `config_entries/flow/subscribe`
 → ConfigEntryMonitor (failed states + reauth flows, checked every 30 s) → (after
 grace) NotificationEscalator. Both subscriptions resend a snapshot on reconnect.
+While an integration alert is up, AlertGrouper holds back mobile push for entity alerts
+whose entities all belong to integrations whose alert pushed (released if still
+unhealthy 2 min after recovery).
 
 ## Development
 

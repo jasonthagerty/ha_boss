@@ -353,7 +353,7 @@ class HABossService:
                 self.config_entry_monitor.handle_flows_event if self.config_entry_monitor else None
             ),
             on_config_entries_unavailable=(
-                self.config_entry_monitor.reset if self.config_entry_monitor else None
+                self._on_config_entries_unavailable if self.config_entry_monitor else None
             ),
         )
         if self.deep_selftest is not None:
@@ -589,6 +589,14 @@ class HABossService:
         return await escalation_manager.notify_config_entry_problem(
             problem, replace=previous is not None
         )
+
+    def _on_config_entries_unavailable(self) -> None:
+        """Integration monitoring stopped (subscriptions refused): forget its state."""
+        if self.config_entry_monitor is not None:
+            self.config_entry_monitor.reset()
+        if self.escalation_manager is not None:
+            # Entity alerts held back by integration alerts push again
+            self.escalation_manager.forget_integration_problems()
 
     async def _on_config_entry_resolved(self, problem: ConfigEntryProblem) -> None:
         """Clear the alert for a config entry that recovered."""
