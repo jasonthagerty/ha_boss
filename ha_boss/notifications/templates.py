@@ -1,9 +1,12 @@
 """Notification message templates for various alert types."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Any
+
+from ha_boss.core.types import ENTITY_USER_KINDS, EntityUser
 
 
 class NotificationType(StrEnum):
@@ -93,6 +96,45 @@ def display_name(context: NotificationContext) -> str:
         object_id = context.entity_id.split(".", 1)[-1]
         return object_id.replace("_", " ").title()
     return "Entity"
+
+
+# Alerts name at most this many of the automations/scripts/scenes using an entity
+MAX_USED_BY = 5
+
+
+def used_by_line(used_by: Iterable[EntityUser] | None) -> str | None:
+    """The "Used by: …" line of an entity alert, or None when nothing uses the entities.
+
+    Args:
+        used_by: What references the entities (see HealthIssue.used_by); duplicates
+            are dropped
+
+    Returns:
+        E.g. "Used by: Porch lights at dusk, Goodnight (script) and 3 more."
+    """
+    users = sorted(
+        set(used_by or ()),
+        key=lambda u: (
+            (
+                ENTITY_USER_KINDS.index(u.kind)
+                if u.kind in ENTITY_USER_KINDS
+                else len(ENTITY_USER_KINDS)
+            ),
+            u.name.casefold(),
+            u.entity_id,
+        ),
+    )
+    if not users:
+        return None
+    labels = [user.label for user in users]
+    shown, more = labels[:MAX_USED_BY], len(labels) - MAX_USED_BY
+    if more > 0:
+        text = f"{', '.join(shown)} and {more} more"
+    elif len(shown) > 1:
+        text = f"{', '.join(shown[:-1])} and {shown[-1]}"
+    else:
+        text = shown[0]
+    return f"Used by: {text}."
 
 
 def severity_emoji(severity: NotificationSeverity) -> str:
@@ -203,6 +245,10 @@ class IssueDetectedTemplate(NotificationTemplate):
         note = (context.extra or {}).get("note")
         if note:
             lines.extend(["", note])
+
+        used_by = used_by_line((context.extra or {}).get("used_by"))
+        if used_by:
+            lines.extend(["", used_by])
 
         integration_url = (context.extra or {}).get("integration_url")
         if integration_url:
@@ -453,7 +499,8 @@ class IssueGroupTemplate(NotificationTemplate):
     Expects in ``context.extra``: ``group`` (``"device"`` or ``"integration"``), ``name``
     (device name or integration title), ``members`` (list of dicts with ``entity_id``,
     ``name``, ``issue_type`` and, for integrations, ``device``) and optionally a
-    link (``integration_url``) with its label (``link_label``).
+    link (``integration_url``) with its label (``link_label``) and ``used_by`` (what
+    references the members; see :func:`used_by_line`).
     """
 
     MAX_LISTED = 10
@@ -500,6 +547,10 @@ class IssueGroupTemplate(NotificationTemplate):
 
         if extra.get("note"):
             lines.extend(["", extra["note"]])
+
+        used_by = used_by_line(extra.get("used_by"))
+        if used_by:
+            lines.extend(["", used_by])
 
         url = extra.get("integration_url")
         if url:

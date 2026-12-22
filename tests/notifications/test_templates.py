@@ -479,3 +479,67 @@ def test_repair_issue_template_names_the_integration_it_is_about() -> None:
     )
     _, message = RepairIssueTemplate.render(context)
     assert "Raised by the `homeassistant` integration about `huesyncbox`." in message
+
+
+def test_used_by_line_orders_labels_and_caps_the_list() -> None:
+    from ha_boss.core.types import EntityUser
+    from ha_boss.notifications.templates import MAX_USED_BY, used_by_line
+
+    assert used_by_line(()) is None
+    assert used_by_line(None) is None
+    wake = EntityUser("automation", "automation.wake", "Wake up")
+    assert used_by_line([wake]) == "Used by: Wake up."
+    users = [
+        EntityUser("scene", "scene.evening", "Evening"),
+        EntityUser("script", "script.goodnight", "Goodnight"),
+        EntityUser("automation", "automation.b", "b porch"),
+        EntityUser("automation", "automation.a", "A porch"),
+        EntityUser("automation", "automation.a", "A porch"),  # same one twice
+        EntityUser("automation", "automation.a_2", "A porch"),  # another, same name
+    ]
+    assert used_by_line(users) == (
+        "Used by: A porch, A porch, b porch, Goodnight (script) and Evening (scene)."
+    )
+    many = [
+        EntityUser("automation", f"automation.{n}", f"Auto {n}") for n in range(MAX_USED_BY + 2)
+    ]
+    line = used_by_line(many)
+    assert line is not None and line.endswith(f"Auto {MAX_USED_BY - 1} and 2 more.")
+
+
+def test_issue_detected_template_names_what_uses_the_entity() -> None:
+    from ha_boss.core.types import EntityUser
+
+    context = NotificationContext(
+        notification_type=NotificationType.ISSUE_DETECTED,
+        severity=NotificationSeverity.WARNING,
+        entity_id="light.porch",
+        issue_type="unavailable",
+        extra={
+            "used_by": [EntityUser("automation", "automation.porch", "Porch at dusk")],
+            "note": "Likely cause: Hue needs re-authentication.",
+        },
+    )
+    _, message = IssueDetectedTemplate.render(context)
+    assert (
+        "Status: **unavailable**.\n\nLikely cause: Hue needs re-authentication."
+        "\n\nUsed by: Porch at dusk.\n"
+    ) in message
+
+
+def test_issue_group_template_names_what_uses_the_members() -> None:
+    from ha_boss.core.types import EntityUser
+    from ha_boss.notifications.templates import IssueGroupTemplate
+
+    context = NotificationContext(
+        notification_type=NotificationType.ISSUE_GROUP,
+        severity=NotificationSeverity.WARNING,
+        extra={
+            "group": "device",
+            "name": "Hexa",
+            "members": [{"entity_id": "light.h", "name": "H", "issue_type": "unavailable"}],
+            "used_by": [EntityUser("script", "script.goodnight", "Goodnight")],
+        },
+    )
+    _, message = IssueGroupTemplate.render(context)
+    assert "Used by: Goodnight (script)." in message

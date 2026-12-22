@@ -23,6 +23,7 @@ from ha_boss.core.database import (
 )
 from ha_boss.core.exceptions import HomeAssistantNotReadyError
 from ha_boss.core.ha_client import HomeAssistantClient
+from ha_boss.core.types import EntityUser
 
 logger = logging.getLogger(__name__)
 
@@ -248,6 +249,8 @@ class EntityDiscoveryService:
         # In-memory state
         self._monitored_set: set[str] = set()
         self._auto_discovered_entities: set[str] = set()
+        # Entity -> the automations/scripts/scenes referencing it
+        self._used_by: dict[str, tuple[EntityUser, ...]] = {}
         self._refresh_lock = asyncio.Lock()
         self._periodic_task: asyncio.Task[None] | None = None
 
@@ -769,15 +772,30 @@ class EntityDiscoveryService:
         Args:
             states: Current HA state snapshot, matched against config.include
         """
-        # Get all auto-discovered entities from database
+        # Get all auto-discovered entities from database, with what references them
         auto_discovered: set[str] = set()
+        used_by: dict[str, set[EntityUser]] = {}
+        sources: list[tuple[str, Any, Any, Any]] = [
+            ("automation", AutomationEntity.entity_id, AutomationEntity.automation_id, Automation),
+            ("script", ScriptEntity.entity_id, ScriptEntity.script_id, Script),
+            ("scene", SceneEntity.entity_id, SceneEntity.scene_id, Scene),
+        ]
 
         async with self.database.async_session() as session:
-            for table in (AutomationEntity, SceneEntity, ScriptEntity):
-                result = await session.execute(select(table.entity_id).distinct())
-                auto_discovered.update(entity_id for (entity_id,) in result.all())
+            for kind, entity_column, item_column, item_table in sources:
+                result = await session.execute(
+                    select(entity_column, item_column, item_table.friendly_name)
+                    .outerjoin(item_table, item_table.entity_id == item_column)
+                    .distinct()
+                )
+                for entity_id, item_id, name in result.all():
+                    auto_discovered.add(entity_id)
+                    # No friendly name: "scene.movie_night" -> "Movie Night"
+                    name = name or item_id.split(".", 1)[-1].replace("_", " ").title()
+                    used_by.setdefault(entity_id, set()).add(EntityUser(kind, item_id, name))
 
         self._auto_discovered_entities = auto_discovered
+        self._used_by = {entity_id: tuple(users) for entity_id, users in used_by.items()}
 
         monitored = auto_discovered.copy()
 
@@ -860,6 +878,20 @@ class EntityDiscoveryService:
             return True
 
         return entity_id in self._monitored_set
+
+    def used_by(self, entity_id: str) -> tuple[EntityUser, ...]:
+        """The automations, scripts and scenes that reference an entity.
+
+        As of the last discovery refresh; sync, so the health monitor can call it
+        when it builds an alert.
+
+        Args:
+            entity_id: Entity to look up
+
+        Returns:
+            The automations, scripts and scenes referencing it, in no particular order
+        """
+        return self._used_by.get(entity_id, ())
 
     def get_monitored_entities(self) -> set[str]:
         """Get current monitored entity set.

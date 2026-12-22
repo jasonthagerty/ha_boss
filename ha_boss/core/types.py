@@ -19,6 +19,30 @@ REPAIR_SEVERITIES = ("warning", "error", "critical")
 REPAIRS_URL = "/config/repairs"
 
 
+# What can reference an entity (HealthIssue.used_by), in the order alerts list them
+ENTITY_USER_KINDS = ("automation", "script", "scene")
+
+
+@dataclass(frozen=True)
+class EntityUser:
+    """An automation, script or scene that references an entity.
+
+    Attributes:
+        kind: One of :data:`ENTITY_USER_KINDS`
+        entity_id: Its entity ID (e.g. ``automation.porch_at_dusk``)
+        name: Its friendly name
+    """
+
+    kind: str
+    entity_id: str
+    name: str
+
+    @property
+    def label(self) -> str:
+        """How alerts name it: "Porch at dusk", "Goodnight (script)"."""
+        return self.name if self.kind == "automation" else f"{self.name} ({self.kind})"
+
+
 class HealthIssue:
     """Represents a detected health issue with an entity.
 
@@ -36,6 +60,7 @@ class HealthIssue:
         device_name: Optional display name of that device.
         config_entry_id: Optional config entry the entity belongs to (alert grouping).
         integration_title: Optional title of that config entry.
+        used_by: The automations, scripts and scenes that reference the entity.
     """
 
     def __init__(
@@ -51,6 +76,7 @@ class HealthIssue:
         device_name: str | None = None,
         config_entry_id: str | None = None,
         integration_title: str | None = None,
+        used_by: tuple[EntityUser, ...] = (),
     ):
         self.entity_id = entity_id
         self.issue_type = issue_type
@@ -63,6 +89,7 @@ class HealthIssue:
         self.device_name = device_name
         self.config_entry_id = config_entry_id
         self.integration_title = integration_title
+        self.used_by = used_by
 
     def __repr__(self) -> str:
         return (

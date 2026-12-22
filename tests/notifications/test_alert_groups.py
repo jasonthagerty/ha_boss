@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from ha_boss.core.config import Config, HomeAssistantConfig, NotificationsConfig
-from ha_boss.core.types import ConfigEntryProblem, HealthIssue
+from ha_boss.core.types import ConfigEntryProblem, EntityUser, HealthIssue
 from ha_boss.notifications.alert_groups import QUIET_PERIOD, REPUSH_AFTER, AlertGrouper
 from ha_boss.notifications.manager import NotificationManager
 
@@ -501,6 +501,28 @@ async def test_single_entity_alert_carries_the_note_too(grouper, ha_client) -> N
     assert created["title"] == "⚠️ A is unavailable"
     assert "core-mosquitto needs re-authentication" in created["message"]
     assert _pushes(ha_client) == []
+
+
+@pytest.mark.asyncio
+async def test_alerts_name_what_uses_the_entities(grouper, ha_client) -> None:
+    porch = _issue("light.porch")
+    porch.used_by = (
+        EntityUser("automation", "automation.porch", "Porch at dusk"),
+        EntityUser("scene", "scene.evening", "Evening"),
+    )
+    grouper.add(porch)
+    lamps = [_issue(f"light.hexa_{n}", device="glide hexa", entry="mqtt1") for n in range(2)]
+    wake = EntityUser("automation", "automation.wake", "Wake up")
+    lamps[0].used_by = (wake, EntityUser("script", "script.goodnight", "Goodnight"))
+    lamps[1].used_by = (wake,)  # counted once
+    for issue in lamps:
+        grouper.add(issue)
+    await _flush(grouper)
+
+    device, single = sorted(_created(ha_client), key=lambda c: c["notification_id"])
+    assert "Used by: Wake up and Goodnight (script)." in device["message"]
+    assert "Used by: Porch at dusk and Evening (scene)." in single["message"]
+    assert all("Used by:" in push["message"] for push in _pushes(ha_client))
 
 
 @pytest.mark.asyncio

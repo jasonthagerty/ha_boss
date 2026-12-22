@@ -178,6 +178,8 @@ class TestHABossServiceStart:
             # Repair issue alerts too: events only prompt the monitor to list issues
             assert service.repairs_monitor is not None
             assert ws_kwargs["on_repairs_updated"] == service.repairs_monitor.request_refresh
+            hm_kwargs = mock_health_monitor.call_args.kwargs
+            assert hm_kwargs["used_by"] == mock_entity_disc.used_by
             # WebSocket now uses start() instead of connect() for initialization
             mock_ws.start.assert_called_once()
 
