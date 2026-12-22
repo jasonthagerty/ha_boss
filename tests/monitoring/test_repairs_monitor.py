@@ -345,6 +345,79 @@ async def test_titles_fall_back_and_are_fetched_once_per_domain(
 
 
 @pytest.mark.asyncio
+async def test_domain_without_titles_is_asked_again(config, monitor, ha_client, callbacks) -> None:
+    """E.g. right after a Home Assistant restart, before the integration's strings load."""
+    config.monitoring.repairs.grace_period_seconds = 0
+    ha_client.get_translations.side_effect = [{}, TITLES]
+    ha_client.get_repair_issues.return_value = [_item()]
+    await monitor.check(T0)
+    assert _alerted(callbacks)[0].title == "Device config file changed"
+    monitor.request_refresh()
+    await monitor.check(T0 + timedelta(seconds=30))
+    assert ha_client.get_translations.await_count == 2
+    [issue] = monitor._open.values()
+    assert issue.title.endswith("Front Door Lock")
+
+
+@pytest.mark.asyncio
+async def test_undelivered_alert_back_within_the_hold_is_retried_without_a_new_grace(
+    monitor, ha_client, callbacks
+) -> None:
+    callbacks[0].side_effect = [False, True]
+    ha_client.get_repair_issues.return_value = [_item()]
+    await monitor.check(T0)
+    await monitor.check(T0 + GRACE)
+    ha_client.get_repair_issues.return_value = []
+    monitor.request_refresh()
+    await monitor.check(T0 + GRACE + timedelta(seconds=30))
+    ha_client.get_repair_issues.return_value = [_item()]
+    monitor.request_refresh()
+    await monitor.check(T0 + GRACE + timedelta(seconds=60))
+    assert callbacks[0].await_count == 2
+    assert _resolved(callbacks) == []
+
+
+@pytest.mark.asyncio
+async def test_issue_back_after_clearing_gets_a_new_grace_period(
+    monitor, ha_client, callbacks
+) -> None:
+    ha_client.get_repair_issues.return_value = [_item()]
+    await monitor.check(T0)
+    await monitor.check(T0 + GRACE)
+    ha_client.get_repair_issues.return_value = []
+    monitor.request_refresh()
+    gone = T0 + GRACE + timedelta(seconds=30)
+    await monitor.check(gone)
+    await monitor.check(gone + RESOLVE_HOLD)
+    assert len(_resolved(callbacks)) == 1
+    ha_client.get_repair_issues.return_value = [_item()]
+    monitor.request_refresh()
+    back = gone + RESOLVE_HOLD + timedelta(seconds=30)
+    await monitor.check(back)
+    assert len(_alerted(callbacks)) == 1
+    await monitor.check(back + GRACE)
+    assert len(_alerted(callbacks)) == 2
+
+
+@pytest.mark.asyncio
+async def test_learn_more_url_must_be_http_and_times_default_to_utc(
+    config, monitor, ha_client, callbacks
+) -> None:
+    config.monitoring.repairs.grace_period_seconds = 0
+    ha_client.get_repair_issues.return_value = [
+        _item("a", learn_more_url="https://www.home-assistant.io/x", created="2026-12-21T11:58:00"),
+        _item("b", learn_more_url="javascript:alert(1)"),
+        _item("c", learn_more_url="homeassistant://config/integrations"),
+    ]
+    await monitor.check(T0)
+    issues = {i.issue_id: i for i in _alerted(callbacks)}
+    assert issues["a"].learn_more_url == "https://www.home-assistant.io/x"
+    assert issues["a"].created == datetime(2026, 12, 21, 11, 58, tzinfo=UTC)
+    assert issues["b"].learn_more_url is None
+    assert issues["c"].learn_more_url is None
+
+
+@pytest.mark.asyncio
 async def test_unknown_placeholder_is_left_as_is(monitor, ha_client, callbacks) -> None:
     ha_client.get_repair_issues.return_value = [_item(placeholders={})]
     await monitor.check(T0)

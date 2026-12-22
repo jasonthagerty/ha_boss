@@ -656,6 +656,13 @@ async def test_repair_issue_alert_failure_and_disabled(issue_detect_config, mock
     mock_ha_client.create_persistent_notification.assert_not_awaited()
 
 
+def test_every_repair_severity_has_a_notification_severity() -> None:
+    from ha_boss.core.types import REPAIR_SEVERITIES
+    from ha_boss.notifications.escalation import _REPAIR_SEVERITY
+
+    assert set(_REPAIR_SEVERITY) == set(REPAIR_SEVERITIES)
+
+
 def test_repair_notification_ids_do_not_collide() -> None:
     from ha_boss.core.types import RepairIssue
 

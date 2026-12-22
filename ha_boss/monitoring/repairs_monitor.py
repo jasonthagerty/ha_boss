@@ -165,6 +165,7 @@ class RepairsMonitor:
                 del self._missing_since[key]
             resolved = self._alerted.pop(key)
             self._reported.discard(key)
+            self._first_seen.pop(key, None)  # raised again later: a new grace period
             logger.info(f"Repair issue {resolved.title} ({resolved.domain}) cleared")
             try:
                 await self.on_resolved(resolved)
@@ -208,7 +209,9 @@ class RepairsMonitor:
             issue = self._to_issue(item)
             current[issue.key] = issue
             self._first_seen.setdefault(issue.key, now)
-        for key in [k for k in self._first_seen if k not in current]:
+        # An alerted issue keeps its start until resolved: if it's back within
+        # RESOLVE_HOLD, an undelivered alert is retried without a new grace period
+        for key in [k for k in self._first_seen if k not in current and k not in self._alerted]:
             del self._first_seen[key]
         self._open = current
 
@@ -241,7 +244,11 @@ class RepairsMonitor:
             logger.debug(f"Could not fetch repair issue titles for {missing}: {e}")
             return
         self._titles.update({k: v for k, v in resources.items() if k.endswith(".title")})
-        self._title_domains.update(missing)
+        # A domain with no strings back (e.g. still loading after a Home Assistant
+        # restart) is asked again at the next listing
+        self._title_domains.update(
+            d for d in missing if any(k.startswith(f"component.{d}.") for k in resources)
+        )
 
     def _to_issue(self, item: dict[str, Any]) -> RepairIssue:
         domain = item["domain"]
@@ -264,7 +271,7 @@ class RepairsMonitor:
             created=_parse_time(item.get("created")),
             is_fixable=bool(item.get("is_fixable")),
             breaks_in_ha_version=item.get("breaks_in_ha_version"),
-            learn_more_url=item.get("learn_more_url"),
+            learn_more_url=_web_url(item.get("learn_more_url")),
         )
 
 
@@ -272,6 +279,15 @@ def _parse_time(value: Any) -> datetime | None:
     if not isinstance(value, str):
         return None
     try:
-        return datetime.fromisoformat(value)
+        parsed = datetime.fromisoformat(value)
     except ValueError:
         return None
+    # Home Assistant sends UTC offsets; a bare time is taken as UTC
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _web_url(value: Any) -> str | None:
+    """The URL if it's http(s): it goes into a markdown link in the alert."""
+    if isinstance(value, str) and value.startswith(("https://", "http://")):
+        return value
+    return None
