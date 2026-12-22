@@ -500,6 +500,9 @@ def test_used_by_line_orders_labels_and_caps_the_list() -> None:
     assert used_by_line(users) == (
         "Used by: A porch, A porch, b porch, Goodnight (script) and Evening (scene)."
     )
+    # A kind HA Boss doesn't know sorts last and is labelled by its kind
+    odd = EntityUser("blueprint", "blueprint.x", "Motion")
+    assert used_by_line([odd, wake]) == "Used by: Wake up and Motion (blueprint)."
     many = [
         EntityUser("automation", f"automation.{n}", f"Auto {n}") for n in range(MAX_USED_BY + 2)
     ]

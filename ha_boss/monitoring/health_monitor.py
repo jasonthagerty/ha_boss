@@ -429,7 +429,8 @@ class HealthMonitor:
             try:
                 issue.used_by = self.used_by(entity_id)
             except Exception as e:
-                logger.debug(f"Could not look up what uses {entity_id}: {e}")
+                # An in-memory lookup: failing means a bug, so make it visible
+                logger.warning(f"Could not look up what uses {entity_id}: {e}")
 
         # Persist to database. Best effort: _persist_health_event logs a failure, and
         # the alert must go out regardless.
