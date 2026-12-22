@@ -378,3 +378,24 @@ async def test_ws_command_unsuccessful_result_raises(client):
 
     with pytest.raises(HomeAssistantAPIError):
         await client.get_entity_registry()
+
+
+@pytest.mark.asyncio
+async def test_get_repair_issues_and_translations(client) -> None:
+    with patch.object(client, "_ws_command", new=AsyncMock()) as ws_command:
+        ws_command.return_value = {"issues": [{"domain": "hue", "issue_id": "x"}]}
+        assert await client.get_repair_issues() == [{"domain": "hue", "issue_id": "x"}]
+        ws_command.assert_awaited_with({"type": "repairs/list_issues"})
+
+        ws_command.return_value = {"resources": {"component.hue.issues.x.title": "X"}}
+        assert await client.get_translations("issues", ["hue"]) == {
+            "component.hue.issues.x.title": "X"
+        }
+        ws_command.assert_awaited_with(
+            {
+                "type": "frontend/get_translations",
+                "language": "en",
+                "category": "issues",
+                "integration": ["hue"],
+            }
+        )

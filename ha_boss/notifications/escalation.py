@@ -1,9 +1,17 @@
 """Notification escalation facade for HA Boss."""
 
+import hashlib
 import logging
+import re
 
 from ha_boss.core.config import Config
-from ha_boss.core.types import ERROR_KINDS, ConfigEntryProblem, HealthIssue
+from ha_boss.core.types import (
+    ERROR_KINDS,
+    REPAIRS_URL,
+    ConfigEntryProblem,
+    HealthIssue,
+    RepairIssue,
+)
 from ha_boss.notifications import (
     NotificationChannel,
     NotificationContext,
@@ -14,6 +22,13 @@ from ha_boss.notifications import (
 from ha_boss.notifications.alert_groups import AlertGrouper
 
 logger = logging.getLogger(__name__)
+
+_REPAIR_SEVERITY = {
+    "warning": NotificationSeverity.WARNING,
+    "error": NotificationSeverity.ERROR,
+    "critical": NotificationSeverity.CRITICAL,
+}
+_NOT_ID_SAFE = re.compile(r"[^a-z0-9_]+")
 
 
 class NotificationEscalator:
@@ -136,6 +151,68 @@ class NotificationEscalator:
         """Integration monitoring became unavailable: stop holding entity-alert pushes."""
         self._integration_epoch += 1
         self.alert_grouper.forget_integration_problems()
+
+    async def notify_repair_issue(self, issue: RepairIssue) -> bool:
+        """Alert on an issue listed in Home Assistant's Repairs dashboard.
+
+        Args:
+            issue: The repair issue
+
+        Returns:
+            False if the Home Assistant persistent notification (the alert of record)
+            failed and the caller should retry; True otherwise, including when alerts
+            are disabled. Mobile push is best-effort.
+        """
+        if not self.config.notifications.on_issue_detected:
+            logger.debug("Issue-detected notifications are disabled")
+            return True
+        failed = await self.notification_manager.notify(self._repair_context(issue))
+        delivered = NotificationChannel.HOME_ASSISTANT not in failed
+        if delivered:
+            logger.info(
+                f"Sent repair-issue notification for {issue.title} "
+                f"({issue.domain}, {issue.severity})"
+            )
+        return delivered
+
+    async def dismiss_repair_issue(self, issue: RepairIssue) -> None:
+        """Clear the alert for a repair issue that went away (no recovery notification).
+
+        Args:
+            issue: The repair issue last alerted on
+        """
+        await self.notification_manager.dismiss(
+            self.notification_manager.notification_id_for(self._repair_context(issue))
+        )
+        logger.debug(f"Cleared repair-issue notification for {issue.title}")
+
+    @staticmethod
+    def _repair_context(issue: RepairIssue) -> NotificationContext:
+        # Readable, plus a hash of the exact key: the slug alone can collide
+        slug = "_".join(_NOT_ID_SAFE.sub("_", part.lower()) for part in issue.key)
+        digest = hashlib.sha256("\0".join(issue.key).encode()).hexdigest()[:8]
+        extra: dict[str, str | bool] = {
+            "title": issue.title,
+            "domain": issue.domain,
+            "is_fixable": issue.is_fixable,
+            "integration_url": REPAIRS_URL,
+            "tap_hint": "Tap to open Repairs in Home Assistant.",
+        }
+        if issue.issue_domain and issue.issue_domain != issue.domain:
+            extra["issue_domain"] = issue.issue_domain
+        if issue.breaks_in_ha_version:
+            extra["breaks_in_ha_version"] = issue.breaks_in_ha_version
+        if issue.learn_more_url:
+            extra["learn_more_url"] = issue.learn_more_url
+        return NotificationContext(
+            notification_type=NotificationType.REPAIR_ISSUE,
+            severity=_REPAIR_SEVERITY.get(issue.severity, NotificationSeverity.WARNING),
+            integration_name=issue.domain,
+            issue_type=issue.issue_id,
+            detected_at=issue.created,
+            extra=extra,
+            notification_id=f"haboss_repair_{slug}_{digest}",
+        )
 
     @staticmethod
     def _config_entry_context(problem: ConfigEntryProblem) -> NotificationContext:

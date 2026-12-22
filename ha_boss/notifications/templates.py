@@ -15,6 +15,7 @@ class NotificationType(StrEnum):
     SELF_CHECK = "self_check"
     INTEGRATION_PROBLEM = "integration_problem"
     ISSUE_GROUP = "issue_group"
+    REPAIR_ISSUE = "repair_issue"
 
 
 class NotificationSeverity(StrEnum):
@@ -396,6 +397,56 @@ class IntegrationProblemTemplate(NotificationTemplate):
         return title, "\n".join(lines)
 
 
+class RepairIssueTemplate(NotificationTemplate):
+    """Template for an issue listed in Home Assistant's Repairs dashboard.
+
+    Expects ``context.detected_at`` (when Home Assistant raised it, optional) and in
+    ``context.extra``: ``title``, ``domain``, ``integration_url`` (the Repairs
+    dashboard), ``is_fixable`` and optionally ``issue_domain`` (the integration it is
+    about, if not the one that raised it), ``breaks_in_ha_version`` and
+    ``learn_more_url``.
+    """
+
+    @staticmethod
+    def render(context: NotificationContext) -> tuple[str, str]:
+        """Render a repair-issue notification.
+
+        Args:
+            context: Notification context
+
+        Returns:
+            Tuple of (title, message)
+        """
+        extra = context.extra or {}
+        name = extra.get("title") or "Home Assistant repair issue"
+        domain = extra.get("domain")
+        title = f"{severity_emoji(context.severity)} Repair: {name}".strip()
+
+        lines = [f"**{name}**"]
+        raised = f"Raised by the `{domain}` integration" if domain else "Raised"
+        if extra.get("issue_domain"):
+            raised += f" about `{extra['issue_domain']}`"
+        if context.detected_at:
+            raised += f" {RepairIssueTemplate.format_time_ago(context.detected_at)}"
+        lines.append(f"{raised}. Severity: **{context.severity.value}**.")
+        if extra.get("breaks_in_ha_version"):
+            lines.append(f"Breaks in Home Assistant {extra['breaks_in_ha_version']}.")
+
+        # One line: mobile push swaps a link line for its tap hint
+        links = []
+        repairs_url = extra.get("integration_url")
+        if repairs_url:
+            action = "fix it" if extra.get("is_fixable") else "see details"
+            links.append(f"[Open Repairs in Home Assistant]({repairs_url}) to {action}")
+        if extra.get("learn_more_url"):
+            links.append(f"[learn more]({extra['learn_more_url']})")
+        if links:
+            lines.extend(["", " · ".join(links)])
+
+        lines.extend(["", "Long-press this notification to acknowledge it."])
+        return title, "\n".join(lines)
+
+
 class IssueGroupTemplate(NotificationTemplate):
     """Template for several unhealthy entities alerted together (one device or integration).
 
@@ -467,6 +518,7 @@ class TemplateRegistry:
         NotificationType.ACTION_VERIFICATION_FAILED: ActionVerificationFailedTemplate,
         NotificationType.SELF_CHECK: SelfCheckTemplate,
         NotificationType.INTEGRATION_PROBLEM: IntegrationProblemTemplate,
+        NotificationType.REPAIR_ISSUE: RepairIssueTemplate,
         NotificationType.ISSUE_GROUP: IssueGroupTemplate,
     }
 

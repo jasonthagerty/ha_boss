@@ -603,3 +603,77 @@ async def test_integration_alert_sent_across_a_monitoring_reset_is_not_recorded(
     mock_ha_client.create_persistent_notification.side_effect = None
     assert await escalator.notify_config_entry_problem(problem)
     escalator.alert_grouper.integration_problem_alerted.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_repair_issue_alert_pushes_with_a_link_to_repairs(mock_ha_client):
+    from ha_boss.core.types import RepairIssue
+
+    config = Config(
+        home_assistant=HomeAssistantConfig(url="http://ha:8123", token="t"),
+        notifications=NotificationsConfig(mobile_push_services=["notify.mobile_app_phone"]),
+        mode="production",
+    )
+    escalator = NotificationEscalator(config, NotificationManager(config, mock_ha_client))
+    issue = RepairIssue(
+        domain="homeassistant",
+        issue_id="orphaned_ignored_entry.01KS145Y",
+        severity="error",
+        title="Orphaned ignored config entry for huesyncbox",
+        is_fixable=True,
+    )
+
+    assert await escalator.notify_repair_issue(issue) is True
+    created = mock_ha_client.create_persistent_notification.await_args.kwargs
+    assert created["notification_id"].startswith(
+        "haboss_repair_homeassistant_orphaned_ignored_entry_01ks145y_"
+    )
+    assert created["title"] == "🛑 Repair: Orphaned ignored config entry for huesyncbox"
+    [push] = [c.args for c in mock_ha_client.call_service.await_args_list if c.args[0] == "notify"]
+    assert push[2]["data"]["url"] == "/config/repairs"
+    assert "Tap to open Repairs in Home Assistant." in push[2]["message"]
+
+    await escalator.dismiss_repair_issue(issue)
+    dismissed = mock_ha_client.call_service.await_args.args
+    assert dismissed[:2] == ("persistent_notification", "dismiss")
+    assert dismissed[2]["notification_id"] == created["notification_id"]
+
+
+@pytest.mark.asyncio
+async def test_repair_issue_alert_failure_and_disabled(issue_detect_config, mock_ha_client):
+    from ha_boss.core.types import RepairIssue
+
+    escalator = NotificationEscalator(
+        issue_detect_config, NotificationManager(issue_detect_config, mock_ha_client)
+    )
+    issue = RepairIssue(domain="hue", issue_id="x", severity="critical", title="X")
+    mock_ha_client.create_persistent_notification.side_effect = RuntimeError("HA down")
+    assert await escalator.notify_repair_issue(issue) is False
+
+    issue_detect_config.notifications.on_issue_detected = False
+    mock_ha_client.create_persistent_notification.reset_mock()
+    assert await escalator.notify_repair_issue(issue) is True
+    mock_ha_client.create_persistent_notification.assert_not_awaited()
+
+
+def test_every_repair_severity_has_a_notification_severity() -> None:
+    from ha_boss.core.types import REPAIR_SEVERITIES
+    from ha_boss.notifications.escalation import _REPAIR_SEVERITY
+
+    assert set(_REPAIR_SEVERITY) == set(REPAIR_SEVERITIES)
+
+
+def test_repair_notification_ids_do_not_collide() -> None:
+    from ha_boss.core.types import RepairIssue
+
+    def notification_id(domain: str, issue_id: str) -> str | None:
+        issue = RepairIssue(domain=domain, issue_id=issue_id, severity="error", title="T")
+        return NotificationEscalator._repair_context(issue).notification_id
+
+    ids = {
+        notification_id("zwave_js", "x"),
+        notification_id("zwave", "js_x"),
+        notification_id("hue", "a.b"),
+        notification_id("hue", "a_b"),
+    }
+    assert len(ids) == 4

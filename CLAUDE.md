@@ -41,7 +41,8 @@ healthcheck).
 - `monitoring/` — `state_tracker` (in-memory cache, **scoped by discovery**),
   `health_monitor` (detects unavailable/unknown/stale + cloud-aware grace),
   `websocket_client` (events + reload-triggered discovery refresh + config entry/flow
-  subscriptions), `config_entry_monitor` (integration failure/reauth alerts),
+  subscriptions + repairs events), `config_entry_monitor` (integration failure/reauth
+  alerts), `repairs_monitor` (Home Assistant Repairs issue alerts),
   `action_verifier`.
 - `discovery/` — `entity_discovery` (auto-discovery from automations/scenes/scripts),
   `integration_classifier` (entity → integration domain/config entry/device + `iot_class`
@@ -64,6 +65,10 @@ grace) NotificationEscalator. Both subscriptions resend a snapshot on reconnect.
 While an integration alert is up, AlertGrouper holds back mobile push for entity alerts
 whose entities all belong to integrations whose alert pushed (released if still
 unhealthy 2 min after recovery).
+Repairs: `repairs_issue_registry_updated` events (and every reconnect, and every
+5 min) → RepairsMonitor lists `repairs/list_issues` (titles via
+`frontend/get_translations`; checked every 30 s, grace, `min_severity`) →
+NotificationEscalator.
 
 ## Development
 

@@ -309,6 +309,39 @@ class HomeAssistantClient:
         """
         return cast(list[dict[str, Any]], await self._ws_command({"type": "config_entries/get"}))
 
+    async def get_repair_issues(self) -> list[dict[str, Any]]:
+        """Fetch the issues listed in Home Assistant's Repairs dashboard.
+
+        Returns:
+            Active issues, each with ``domain``, ``issue_id``, ``severity``,
+            ``ignored``, ``translation_key``, ``translation_placeholders``, ...
+        """
+        result = await self._ws_command({"type": "repairs/list_issues"})
+        return cast(list[dict[str, Any]], result["issues"])
+
+    async def get_translations(
+        self, category: str, integrations: list[str], language: str = "en"
+    ) -> dict[str, str]:
+        """Fetch frontend translation strings for some integrations.
+
+        Args:
+            category: Translation category (e.g. ``"issues"``)
+            integrations: Integration domains
+            language: Language code
+
+        Returns:
+            Flat key -> string map (e.g. ``component.hue.issues.<key>.title``)
+        """
+        result = await self._ws_command(
+            {
+                "type": "frontend/get_translations",
+                "language": language,
+                "category": category,
+                "integration": integrations,
+            }
+        )
+        return cast(dict[str, str], result["resources"])
+
     async def get_state(self, entity_id: str) -> dict[str, Any]:
         """Get state for specific entity.
 

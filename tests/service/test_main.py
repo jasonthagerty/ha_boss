@@ -175,6 +175,9 @@ class TestHABossServiceStart:
             assert (
                 ws_kwargs["on_config_entries_unavailable"] == service._on_config_entries_unavailable
             )
+            # Repair issue alerts too: events only prompt the monitor to list issues
+            assert service.repairs_monitor is not None
+            assert ws_kwargs["on_repairs_updated"] == service.repairs_monitor.request_refresh
             # WebSocket now uses start() instead of connect() for initialization
             mock_ws.start.assert_called_once()
 
@@ -1866,3 +1869,60 @@ class TestConfigEntriesUnavailable:
         service.config_entry_monitor = None
         service.escalation_manager = None
         service._on_config_entries_unavailable()
+
+
+class TestRepairsAlerts:
+    """Wiring between the RepairsMonitor callbacks and the escalator."""
+
+    @pytest.mark.asyncio
+    async def test_issue_and_clearing_reach_the_escalator(self, service: HABossService) -> None:
+        from ha_boss.core.types import RepairIssue
+
+        service.config.notifications.on_issue_detected = True
+        escalator = AsyncMock()
+        escalator.notify_repair_issue.return_value = False
+        service.escalation_manager = escalator
+        issue = RepairIssue(domain="hue", issue_id="x", severity="error", title="X")
+
+        assert await service._on_repair_issue(issue) is False
+        escalator.notify_repair_issue.assert_awaited_once_with(issue)
+        await service._on_repair_resolved(issue)
+        escalator.dismiss_repair_issue.assert_awaited_once_with(issue)
+
+        service.config.notifications.on_issue_detected = False
+        await service._on_repair_resolved(issue)
+        escalator.dismiss_repair_issue.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_connect_opens_the_monitors_settling_window(self, service: HABossService) -> None:
+        service.config.monitoring.reconnect_settle_seconds = 120
+        service.repairs_monitor = MagicMock()
+        await service._on_websocket_connected("2026.12.3")
+        service.repairs_monitor.begin_settling_period.assert_called_once_with(120)
+
+    @pytest.mark.asyncio
+    async def test_periodic_check_skips_while_disconnected(self, service: HABossService) -> None:
+        monitor = AsyncMock()
+        service.repairs_monitor = monitor
+        service.websocket_client = MagicMock()
+        service.websocket_client.is_connected.return_value = False
+        sleeps = 0
+
+        async def fake_sleep(_seconds: float) -> None:
+            nonlocal sleeps
+            sleeps += 1
+            if sleeps == 2:
+                service.websocket_client.is_connected.return_value = True
+            if sleeps == 3:
+                service._shutdown_event.set()
+
+        with patch("ha_boss.service.main.asyncio.sleep", new=fake_sleep):
+            await asyncio.wait_for(service._periodic_repairs_check(), timeout=5)
+
+        monitor.check.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_periodic_check_stops_without_a_monitor(self, service: HABossService) -> None:
+        service.repairs_monitor = None
+        with patch("ha_boss.service.main.asyncio.sleep", new=AsyncMock()):
+            await asyncio.wait_for(service._periodic_repairs_check(), timeout=5)
