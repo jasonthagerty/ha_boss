@@ -322,8 +322,18 @@ class AlertGrouper:
             if kind == "entity"
             else f"haboss_issue_detected_{kind}_{ident}"
         )
+        used_by = list(dict.fromkeys(user for i in issues for user in i.used_by))
         if len(issues) == 1 and kind != "entry":
             # One entity: the familiar single-entity alert
+            single: dict[str, Any] = {
+                k: v
+                for k, v in (
+                    ("integration_url", first.integration_url),
+                    ("note", note),
+                    ("used_by", used_by),
+                )
+                if v
+            }
             return NotificationContext(
                 notification_type=NotificationType.ISSUE_DETECTED,
                 severity=NotificationSeverity.WARNING,
@@ -331,14 +341,7 @@ class AlertGrouper:
                 friendly_name=first.friendly_name,
                 issue_type=first.issue_type,
                 detected_at=first.detected_at,
-                extra=(
-                    {
-                        k: v
-                        for k, v in (("integration_url", first.integration_url), ("note", note))
-                        if v
-                    }
-                    or None
-                ),
+                extra=single or None,
                 notification_id=notification_id,
             )
 
@@ -362,6 +365,8 @@ class AlertGrouper:
         }
         if note:
             extra["note"] = note
+        if used_by:
+            extra["used_by"] = used_by
         if kind == "device":
             extra.update(
                 group="device",

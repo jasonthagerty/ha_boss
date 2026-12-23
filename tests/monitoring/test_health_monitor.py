@@ -8,6 +8,7 @@ import pytest
 from ha_boss.core.config import Config, HomeAssistantConfig, MonitoringConfig
 from ha_boss.core.database import Database
 from ha_boss.core.exceptions import DatabaseError
+from ha_boss.core.types import EntityUser
 from ha_boss.discovery.integration_classifier import IntegrationClassifier
 from ha_boss.monitoring.health_monitor import (
     HealthIssue,
@@ -1531,3 +1532,42 @@ class TestHealthMonitorGroupingFields:
         issue = callback.call_args.args[0]
         assert (issue.device_id, issue.device_name) == ("d1", "Glide Hexa")
         assert (issue.config_entry_id, issue.integration_title) == ("e1", "core-mosquitto")
+
+
+class TestHealthMonitorUsedBy:
+    """The reported issue names what uses the entity (from discovery)."""
+
+    @staticmethod
+    async def _report(monitor: HealthMonitor) -> HealthIssue:
+        callback = AsyncMock()
+        monitor.on_issue_detected = callback
+        monitor._issue_tracker["light.porch"] = (
+            "unavailable",
+            datetime.now(UTC) - timedelta(minutes=20),
+        )
+        entity_state = EntityState(
+            entity_id="light.porch", state="unavailable", last_updated=datetime.now(UTC)
+        )
+        with patch.object(monitor, "_persist_health_event", new_callable=AsyncMock):
+            await monitor._handle_detected_issue(entity_state, "unavailable")
+        return callback.call_args.args[0]
+
+    @pytest.mark.asyncio
+    async def test_reported_issue_carries_what_uses_the_entity(
+        self, mock_config, mock_database, mock_state_tracker
+    ) -> None:
+        users = (EntityUser("automation", "automation.porch", "Porch at dusk"),)
+        lookup = MagicMock(return_value=users)
+        monitor = HealthMonitor(mock_config, mock_database, mock_state_tracker, used_by=lookup)
+        issue = await self._report(monitor)
+        lookup.assert_called_once_with("light.porch")
+        assert issue.used_by == users
+
+    @pytest.mark.asyncio
+    async def test_failed_lookup_still_alerts(
+        self, mock_config, mock_database, mock_state_tracker
+    ) -> None:
+        lookup = MagicMock(side_effect=RuntimeError("boom"))
+        monitor = HealthMonitor(mock_config, mock_database, mock_state_tracker, used_by=lookup)
+        issue = await self._report(monitor)
+        assert issue.used_by == ()

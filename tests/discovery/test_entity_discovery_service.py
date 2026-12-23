@@ -20,6 +20,7 @@ from ha_boss.core.database import (
     init_database,
 )
 from ha_boss.core.exceptions import HomeAssistantNotReadyError
+from ha_boss.core.types import EntityUser
 from ha_boss.discovery.entity_discovery import EntityDiscoveryService
 
 
@@ -553,6 +554,58 @@ async def test_entity_dropped_from_scene_leaves_monitored_set(tmp_path, config, 
 
         assert "light.lamp" not in service.get_monitored_entities()
         assert "light.tv_backlight" in service.get_monitored_entities()
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_used_by_names_the_automations_and_scenes_using_an_entity(
+    tmp_path, config, ha_client
+) -> None:
+    db = await init_database(tmp_path / "test.db")
+    try:
+        scene = {
+            "entity_id": "scene.movie_night",
+            "state": "scening",
+            "attributes": {"entity_id": ["light.family_room"]},  # no friendly_name
+        }
+        # A renamed script: its config is fetched by registry unique_id
+        script = {
+            "entity_id": "script.run_the_vacuum",
+            "state": "off",
+            "attributes": {"friendly_name": "Cleaning - Run All Vacuums"},
+        }
+        ha_client.get_states = AsyncMock(return_value=[AUTOMATION_STATE, scene, script])
+        ha_client.get_automation_config = AsyncMock(return_value=MODERN_AUTOMATION_CONFIG)
+        ha_client.get_entity_registry = AsyncMock(
+            return_value=[{"entity_id": "script.run_the_vacuum", "unique_id": "run_the_vacume"}]
+        )
+        ha_client.get_script_config = AsyncMock(
+            return_value={
+                "sequence": [
+                    {"action": "light.turn_on", "target": {"entity_id": "light.family_room"}}
+                ]
+            }
+        )
+        service = EntityDiscoveryService(ha_client, db, config)
+        await service.discover_and_refresh(trigger_type="startup")
+
+        display = EntityUser(
+            "automation", "automation.family_room_display_control", "Family Room - Display Control"
+        )
+        assert set(service.used_by("light.family_room")) == {
+            display,
+            EntityUser("script", "script.run_the_vacuum", "Cleaning - Run All Vacuums"),
+            EntityUser("scene", "scene.movie_night", "Movie Night"),
+        }
+        # Trigger, condition and action uses of one automation count once
+        assert service.used_by("media_player.family_room_appletv") == (display,)
+        assert service.used_by("light.unused") == ()
+
+        scene = {**scene, "attributes": {"entity_id": ["light.lamp"]}}
+        ha_client.get_states = AsyncMock(return_value=[AUTOMATION_STATE, scene, script])
+        await service.discover_and_refresh(trigger_type="event")
+        assert "scene" not in {u.kind for u in service.used_by("light.family_room")}
     finally:
         await db.close()
 

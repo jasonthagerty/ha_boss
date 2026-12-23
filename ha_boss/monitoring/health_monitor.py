@@ -11,7 +11,7 @@ from typing import Any
 from ha_boss.core.config import Config
 from ha_boss.core.database import Database, HealthEvent
 from ha_boss.core.exceptions import DatabaseError
-from ha_boss.core.types import HealthIssue
+from ha_boss.core.types import EntityUser, HealthIssue
 from ha_boss.monitoring.state_tracker import EntityState, StateTracker
 
 logger = logging.getLogger(__name__)
@@ -39,6 +39,7 @@ class HealthMonitor:
         state_tracker: StateTracker,
         on_issue_detected: Callable[[HealthIssue], Coroutine[Any, Any, None]] | None = None,
         integration_classifier: Any | None = None,
+        used_by: Callable[[str], tuple[EntityUser, ...]] | None = None,
     ) -> None:
         """Initialize health monitor.
 
@@ -49,12 +50,15 @@ class HealthMonitor:
             on_issue_detected: Optional callback when issue detected
             integration_classifier: Optional classifier used to detect cloud
                 (internet-dependent) entities for gentler grace/notification.
+            used_by: Optional lookup of the automations/scripts/scenes that reference
+                an entity (see EntityDiscoveryService.used_by), named in alerts.
         """
         self.config = config
         self.database = database
         self.state_tracker = state_tracker
         self.on_issue_detected = on_issue_detected
         self.integration_classifier = integration_classifier
+        self.used_by = used_by
 
         # Track when issues were first detected (for grace period)
         # entity_id -> (issue_type, first_detected_time)
@@ -421,6 +425,12 @@ class HealthMonitor:
             entry = classifier.config_entry_for(entity_id)
             if entry is not None:
                 issue.config_entry_id, issue.integration_title = entry
+        if self.used_by is not None:
+            try:
+                issue.used_by = self.used_by(entity_id)
+            except Exception as e:
+                # An in-memory lookup: failing means a bug, so make it visible
+                logger.warning(f"Could not look up what uses {entity_id}: {e}")
 
         # Persist to database. Best effort: _persist_health_event logs a failure, and
         # the alert must go out regardless.

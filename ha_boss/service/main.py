@@ -276,6 +276,7 @@ class HABossService:
             database=self.database,
             on_issue_detected=self._on_health_issue,
             integration_classifier=self.integration_classifier,
+            used_by=self.entity_discovery.used_by if self.entity_discovery else None,
         )
         await self.health_monitor.start()
         logger.info("✓ Health monitor started")

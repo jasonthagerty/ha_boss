@@ -44,7 +44,8 @@ healthcheck).
   subscriptions + repairs events), `config_entry_monitor` (integration failure/reauth
   alerts), `repairs_monitor` (Home Assistant Repairs issue alerts),
   `action_verifier`.
-- `discovery/` — `entity_discovery` (auto-discovery from automations/scenes/scripts),
+- `discovery/` — `entity_discovery` (auto-discovery from automations/scenes/scripts;
+  `used_by()` names what references an entity, for alerts),
   `integration_classifier` (entity → integration domain/config entry/device + `iot_class`
   via HA entity/device registries, config entries + manifests: cloud detection, alert
   integration links and alert grouping).
@@ -54,7 +55,8 @@ healthcheck).
 - `service/` — `main.py` orchestration (`HABossService`).
 - `cli/` — Typer CLI (`haboss`): `start`, `status`, `init`, `config`, `db`.
 
-Flow: WebSocket → StateTracker (discovery-scoped) → HealthMonitor → (after grace)
+Flow: WebSocket → StateTracker (discovery-scoped) → HealthMonitor → (after grace, with
+the classifier's device/config entry and discovery's `used_by`)
 NotificationEscalator → AlertGrouper (queues; a 5 s periodic flush sends one alert per
 device / rolled-up config entry, updated in place) → HA persistent notification +
 optional mobile push. `HealthIssue.is_cloud` (set by the classifier) makes the monitor
