@@ -676,3 +676,22 @@ def test_action_verification_failed_escapes_name_and_states() -> None:
     )
     assert r"**Porch \*main\*** (`light.porch`)" in message
     assert r"still **not\_home**" in message
+
+
+def test_repair_issue_template_escapes_version_and_encodes_link_parentheses() -> None:
+    from ha_boss.notifications.templates import RepairIssueTemplate
+
+    _, message = RepairIssueTemplate.render(
+        NotificationContext(
+            notification_type=NotificationType.REPAIR_ISSUE,
+            severity=NotificationSeverity.WARNING,
+            extra={
+                "title": "T",
+                "domain": "hue",
+                "breaks_in_ha_version": "2027.1_beta",
+                "learn_more_url": "https://example.com/wiki/Hue_(bridge)",
+            },
+        )
+    )
+    assert r"Breaks in Home Assistant 2027.1\_beta." in message
+    assert "[learn more](https://example.com/wiki/Hue_%28bridge%29)" in message

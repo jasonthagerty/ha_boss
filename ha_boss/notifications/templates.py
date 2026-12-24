@@ -502,7 +502,8 @@ class RepairIssueTemplate(NotificationTemplate):
             raised += f" {RepairIssueTemplate.format_time_ago(context.detected_at)}"
         lines.append(f"{raised}. Severity: **{context.severity.value}**.")
         if extra.get("breaks_in_ha_version"):
-            lines.append(f"Breaks in Home Assistant {extra['breaks_in_ha_version']}.")
+            version = escape_markdown(extra["breaks_in_ha_version"])
+            lines.append(f"Breaks in Home Assistant {version}.")
 
         # One line: mobile push swaps a link line for its tap hint
         links = []
@@ -511,7 +512,9 @@ class RepairIssueTemplate(NotificationTemplate):
             action = "fix it" if extra.get("is_fixable") else "see details"
             links.append(f"[Open Repairs in Home Assistant]({repairs_url}) to {action}")
         if extra.get("learn_more_url"):
-            links.append(f"[learn more]({extra['learn_more_url']})")
+            # Encoded parentheses: a ")" in the URL would end the link early
+            url = extra["learn_more_url"].replace("(", "%28").replace(")", "%29")
+            links.append(f"[learn more]({url})")
         if links:
             lines.extend(["", " · ".join(links)])
 
@@ -555,6 +558,7 @@ class IssueGroupTemplate(NotificationTemplate):
                 count = f"{len(members)} {'entity' if len(members) == 1 else 'entities'}"
         else:
             count = f"{len(members)} {'entity' if len(members) == 1 else 'entities'}"
+        # Titles are plain text in Home Assistant and in pushes: not escaped
         title = f"{severity_emoji(context.severity)} {name}: {count} {problem}".strip()
 
         lines = []
