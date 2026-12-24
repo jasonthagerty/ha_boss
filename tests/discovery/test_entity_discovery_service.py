@@ -611,6 +611,48 @@ async def test_used_by_names_the_automations_and_scenes_using_an_entity(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["scenes", "scripts"])
+async def test_source_turned_off_stops_monitoring_and_naming_its_entities(
+    tmp_path, config, ha_client, source
+) -> None:
+    """Its rows are left over (the source isn't refreshed any more), so they're skipped."""
+    db = await init_database(tmp_path / "test.db")
+    try:
+        scene = {
+            "entity_id": "scene.movie",
+            "state": "scening",
+            "attributes": {"entity_id": ["light.tv_backlight"]},
+        }
+        script = {
+            "entity_id": "script.vacuum",
+            "state": "off",
+            "attributes": {"friendly_name": "Vacuum"},
+        }
+        ha_client.get_states = AsyncMock(return_value=[scene, script])
+        ha_client.get_script_config = AsyncMock(
+            return_value={"sequence": [{"action": "vacuum.start", "entity_id": "vacuum.roo"}]}
+        )
+        service = EntityDiscoveryService(ha_client, db, config)
+        await service.discover_and_refresh(trigger_type="startup")
+        entity = "light.tv_backlight" if source == "scenes" else "vacuum.roo"
+        assert entity in service.get_monitored_entities()
+
+        setattr(config.monitoring.auto_discovery, f"include_{source}", False)
+        await service.discover_and_refresh(trigger_type="periodic")
+        assert entity not in service.get_monitored_entities()
+        assert service.used_by(entity) == ()
+        # The other source is unaffected
+        other = "vacuum.roo" if source == "scenes" else "light.tv_backlight"
+        assert other in service.get_monitored_entities()
+
+        setattr(config.monitoring.auto_discovery, f"include_{source}", True)
+        await service.discover_and_refresh(trigger_type="periodic")
+        assert entity in service.get_monitored_entities()
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
 async def test_stop_periodic_refresh_propagates_its_own_cancellation(config, ha_client) -> None:
     """stop_periodic_refresh() swallows the loop's CancelledError, not its caller's."""
     service = EntityDiscoveryService(ha_client, MagicMock(), config)

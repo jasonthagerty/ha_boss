@@ -25,6 +25,7 @@ to HA Boss's read-only principle.
 import json
 import logging
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import func, select
 
@@ -157,11 +158,15 @@ class DeepSelfTest:
             if refresh is None:
                 return ["Discovery has never completed a successful refresh"]
 
-            sources = (
-                ("automations", refresh.automations_found, AutomationEntity),
-                ("scenes", refresh.scenes_found, SceneEntity),
-                ("scripts", refresh.scripts_found, ScriptEntity),
-            )
+            discovery = self.config.monitoring.auto_discovery
+            sources: list[tuple[str, int, Any]] = [
+                ("automations", refresh.automations_found, AutomationEntity)
+            ]
+            # Rows of a source turned off are left over and not monitored
+            if discovery.include_scenes:
+                sources.append(("scenes", refresh.scenes_found, SceneEntity))
+            if discovery.include_scripts:
+                sources.append(("scripts", refresh.scripts_found, ScriptEntity))
             total_refs = 0
             for name, found, model in sources:
                 rows = (await session.execute(select(func.count()).select_from(model))).scalar_one()

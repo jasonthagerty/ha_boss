@@ -767,7 +767,9 @@ class EntityDiscoveryService:
     async def _build_monitored_set(self, states: list[dict[str, Any]]) -> None:
         """Build final monitored entity set from auto-discovered + config patterns.
 
-        Formula: (auto_discovered ∪ config.include) - config.exclude
+        Formula: (auto_discovered ∪ config.include) - config.exclude, auto_discovered
+        being the entities referenced by automations, and by scripts and scenes when
+        ``include_scripts`` / ``include_scenes`` are on.
 
         Args:
             states: Current HA state snapshot, matched against config.include
@@ -775,11 +777,16 @@ class EntityDiscoveryService:
         # Get all auto-discovered entities from database, with what references them
         auto_discovered: set[str] = set()
         used_by: dict[str, set[EntityUser]] = {}
+        discovery = self.config.monitoring.auto_discovery
         sources: list[tuple[str, Any, Any, Any]] = [
             ("automation", AutomationEntity.entity_id, AutomationEntity.automation_id, Automation),
-            ("script", ScriptEntity.entity_id, ScriptEntity.script_id, Script),
-            ("scene", SceneEntity.entity_id, SceneEntity.scene_id, Scene),
         ]
+        # A source turned off isn't refreshed, so its rows are left as they were: skip
+        # them (they're refreshed when it's turned back on)
+        if discovery.include_scripts:
+            sources.append(("script", ScriptEntity.entity_id, ScriptEntity.script_id, Script))
+        if discovery.include_scenes:
+            sources.append(("scene", SceneEntity.entity_id, SceneEntity.scene_id, Scene))
 
         async with self.database.async_session() as session:
             for kind, entity_column, item_column, item_table in sources:

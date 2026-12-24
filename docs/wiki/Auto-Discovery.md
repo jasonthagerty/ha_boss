@@ -123,12 +123,12 @@ monitoring:
 #### `auto_discovery.include_scenes`
 - **Type**: Boolean
 - **Default**: `true`
-- **Description**: Include entities from scene configurations.
+- **Description**: Include entities from scene configurations. When off, entities referenced only by scenes aren't monitored (references stored while it was on are ignored, not deleted).
 
 #### `auto_discovery.include_scripts`
 - **Type**: Boolean
 - **Default**: `true`
-- **Description**: Include entities from script sequences.
+- **Description**: Include entities from script sequences. When off, entities referenced only by scripts aren't monitored (references stored while it was on are ignored, not deleted).
 
 #### `auto_discovery.refresh_interval_seconds`
 - **Type**: Integer
