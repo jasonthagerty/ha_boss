@@ -29,7 +29,7 @@ _MARKDOWN_LINK_LINE = re.compile(
 )
 # A character escaped by templates.escape_markdown, or a ** / ` mark (one pass, so an
 # escaped backslash before a mark doesn't hide the mark)
-_MARKDOWN_ESCAPE_OR_MARK = re.compile(r"\\([\\`*_\[\]<~])|\*\*|`")
+_MARKDOWN_ESCAPE_OR_MARK = re.compile(r"\\([\\`*_\[\]<~&])|\*\*|`")
 _PUSH_TAP_HINT = "Tap to open the integration in Home Assistant."
 
 

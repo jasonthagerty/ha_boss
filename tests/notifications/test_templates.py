@@ -552,7 +552,7 @@ def test_escape_markdown() -> None:
     from ha_boss.notifications.templates import escape_markdown
 
     assert escape_markdown("Front Door") == "Front Door"
-    assert escape_markdown(r"a*b_c`d[e]f<g>~h\i") == r"a\*b\_c\`d\[e\]f\<g>\~h\\i"
+    assert escape_markdown(r"a*b_c`d[e]f<g>~h\i&j") == r"a\*b\_c\`d\[e\]f\<g>\~h\\i\&j"
 
 
 def test_templates_escape_names_from_home_assistant() -> None:
@@ -618,7 +618,7 @@ def test_templates_escape_names_from_home_assistant() -> None:
 
 
 @pytest.mark.parametrize(
-    "name", ["ends\\", "a**b", "<b>~x~</b>", "\\[y](z)", "tick`", "a_b_c", "[x](y)"]
+    "name", ["ends\\", "a**b", "<b>~x~</b>", "\\[y](z)", "tick`", "a_b_c", "[x](y)", "A &copy; B"]
 )
 def test_escaped_names_read_as_written_in_a_push(name: str) -> None:
     from ha_boss.notifications.manager import NotificationManager

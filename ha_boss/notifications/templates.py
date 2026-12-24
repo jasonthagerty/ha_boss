@@ -86,14 +86,14 @@ _ISSUE_PHRASING: dict[str, str] = {
 
 
 # Characters with a markdown meaning inline; a backslash makes each one literal
-_MARKDOWN_SPECIAL = re.compile(r"([\\`*_\[\]<~])")
+_MARKDOWN_SPECIAL = re.compile(r"([\\`*_\[\]<~&])")
 
 
 def escape_markdown(text: Any, *, one_line: bool = False) -> str:
     """Make a name from Home Assistant show as written in a markdown message.
 
-    Backslash-escapes the characters that mean something inline (``\\ ` * _ [ ] < ~``),
-    so e.g. "Lights *on*" isn't shown in italics and "[x](y)" isn't a link. Mobile
+    Backslash-escapes the characters that mean something inline (``\\ ` * _ [ ] < ~ &``),
+    so e.g. "Lights *on*" isn't shown in italics, "[x](y)" isn't a link and "&copy;" isn't ©. Mobile
     pushes are plain text; NotificationManager removes the escapes there.
 
     Args:
