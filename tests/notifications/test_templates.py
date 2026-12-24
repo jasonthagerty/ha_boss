@@ -546,3 +546,152 @@ def test_issue_group_template_names_what_uses_the_members() -> None:
     )
     _, message = IssueGroupTemplate.render(context)
     assert "Used by: Goodnight (script)." in message
+
+
+def test_escape_markdown() -> None:
+    from ha_boss.notifications.templates import escape_markdown
+
+    assert escape_markdown("Front Door") == "Front Door"
+    assert escape_markdown(r"a*b_c`d[e]f<g>~h\i&j") == r"a\*b\_c\`d\[e\]f\<g>\~h\\i\&j"
+
+
+def test_templates_escape_names_from_home_assistant() -> None:
+    """Names show as written: no italics, links or code from their characters."""
+    from ha_boss.core.types import EntityUser
+    from ha_boss.notifications.templates import (
+        IntegrationProblemTemplate,
+        IssueGroupTemplate,
+        RepairIssueTemplate,
+        escape_markdown,
+    )
+
+    name = "Porch *dusk* [x](y) a_b"
+    escaped = escape_markdown(name)
+    rendered = [
+        IssueDetectedTemplate.render(
+            NotificationContext(
+                notification_type=NotificationType.ISSUE_DETECTED,
+                severity=NotificationSeverity.WARNING,
+                entity_id="light.porch",
+                friendly_name=name,
+                extra={"used_by": [EntityUser("script", "script.x", name)]},
+            )
+        )[1],
+        IssueGroupTemplate.render(
+            NotificationContext(
+                notification_type=NotificationType.ISSUE_GROUP,
+                severity=NotificationSeverity.WARNING,
+                extra={
+                    "group": "integration",
+                    "name": "Hue",
+                    "members": [
+                        {
+                            "entity_id": "light.p",
+                            "name": name,
+                            "issue_type": "unavailable",
+                            "device": name,
+                        }
+                    ],
+                },
+            )
+        )[1],
+        IntegrationProblemTemplate.render(
+            NotificationContext(
+                notification_type=NotificationType.INTEGRATION_PROBLEM,
+                severity=NotificationSeverity.ERROR,
+                integration_name=name,
+                issue_type="setup_error",
+                extra={"domain": "hue", "reason": name},
+            )
+        )[1],
+        RepairIssueTemplate.render(
+            NotificationContext(
+                notification_type=NotificationType.REPAIR_ISSUE,
+                severity=NotificationSeverity.ERROR,
+                extra={"title": name, "domain": "hue"},
+            )
+        )[1],
+    ]
+    for message in rendered:
+        assert escaped in message
+        assert name not in message
+
+
+@pytest.mark.parametrize(
+    "name", ["ends\\", "a**b", "<b>~x~</b>", "\\[y](z)", "tick`", "a_b_c", "[x](y)", "A &copy; B"]
+)
+def test_escaped_names_read_as_written_in_a_push(name: str) -> None:
+    from ha_boss.notifications.manager import NotificationManager
+    from ha_boss.notifications.templates import escape_markdown
+
+    pushed = NotificationManager._strip_markdown(f"**{escape_markdown(name)}** (`light.x`)")
+    assert pushed == f"{name} (light.x)"
+
+
+def test_errors_reasons_and_problems_are_escaped_on_one_line() -> None:
+    from ha_boss.notifications.templates import (
+        IntegrationProblemTemplate,
+        SelfCheckTemplate,
+    )
+
+    text = "Cannot connect\n# to _host_ <x>"
+    one_line = r"Cannot connect # to \_host\_ \<x>"
+    _, connection = ConnectionErrorTemplate.render(
+        NotificationContext(
+            notification_type=NotificationType.CONNECTION_ERROR,
+            severity=NotificationSeverity.ERROR,
+            error=text,
+        )
+    )
+    assert f"**Error:** {one_line}" in connection
+    _, integration = IntegrationProblemTemplate.render(
+        NotificationContext(
+            notification_type=NotificationType.INTEGRATION_PROBLEM,
+            severity=NotificationSeverity.ERROR,
+            integration_name="Hue",
+            issue_type="setup_error",
+            extra={"domain": "hue", "reason": text},
+        )
+    )
+    assert f"Reason: {one_line}" in integration
+    _, self_check = SelfCheckTemplate.render(
+        NotificationContext(
+            notification_type=NotificationType.SELF_CHECK,
+            severity=NotificationSeverity.WARNING,
+            extra={"problems": [f"REST API unreachable: {text}"]},
+        )
+    )
+    assert f"- REST API unreachable: {one_line}" in self_check
+
+
+def test_action_verification_failed_escapes_name_and_states() -> None:
+    _, message = ActionVerificationFailedTemplate.render(
+        NotificationContext(
+            notification_type=NotificationType.ACTION_VERIFICATION_FAILED,
+            severity=NotificationSeverity.WARNING,
+            entity_id="light.porch",
+            friendly_name="Porch *main*",
+            extra={"service": "light.turn_on", "expected_state": "on", "actual_state": "not_home"},
+        )
+    )
+    assert r"**Porch \*main\*** (`light.porch`)" in message
+    assert r"still **not\_home**" in message
+
+
+def test_repair_issue_template_escapes_version_and_encodes_link_parentheses() -> None:
+    from ha_boss.notifications.templates import RepairIssueTemplate
+
+    _, message = RepairIssueTemplate.render(
+        NotificationContext(
+            notification_type=NotificationType.REPAIR_ISSUE,
+            severity=NotificationSeverity.WARNING,
+            extra={
+                "title": "T",
+                "domain": "hue",
+                "breaks_in_ha_version": "2027.1_beta",
+                "learn_more_url": "https://example.com/wiki/Hue_(bridge)",
+            },
+        )
+    )
+    assert r"Breaks in Home Assistant 2027.1\_beta." in message
+    assert "[learn more](https://example.com/wiki/Hue_%28bridge%29)" in message

@@ -40,6 +40,7 @@ from ha_boss.notifications.templates import (
     NotificationSeverity,
     NotificationType,
     display_name,
+    escape_markdown,
 )
 
 logger = logging.getLogger(__name__)
@@ -412,7 +413,8 @@ class AlertGrouper:
         if not problems:
             return None
         causes = "; ".join(
-            f"{p.title} {INTEGRATION_PHRASING.get(p.kind, f'has a problem ({p.kind})')}"
+            f"{escape_markdown(p.title)} "
+            f"{INTEGRATION_PHRASING.get(p.kind, f'has a problem ({p.kind})')}"
             for p in sorted(problems.values(), key=lambda p: p.title)
         )
         return f"Likely cause: {causes} (see its integration alert)."

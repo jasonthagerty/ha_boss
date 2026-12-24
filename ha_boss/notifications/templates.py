@@ -1,5 +1,6 @@
 """Notification message templates for various alert types."""
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -84,6 +85,29 @@ _ISSUE_PHRASING: dict[str, str] = {
 }
 
 
+# Characters with a markdown meaning inline; a backslash makes each one literal
+_MARKDOWN_SPECIAL = re.compile(r"([\\`*_\[\]<~&])")
+
+
+def escape_markdown(text: Any, *, one_line: bool = False) -> str:
+    """Make a name from Home Assistant show as written in a markdown message.
+
+    Backslash-escapes the characters that mean something inline (``\\ ` * _ [ ] < ~ &``),
+    so e.g. "Lights *on*" isn't shown in italics, "[x](y)" isn't a link and "&copy;" isn't ©. Mobile
+    pushes are plain text; NotificationManager removes the escapes there.
+
+    Args:
+        text: The name (or any text from Home Assistant)
+        one_line: Also collapse line breaks and runs of whitespace (for error
+            messages and reasons, which could otherwise start new markdown blocks)
+
+    Returns:
+        The escaped text
+    """
+    text = " ".join(str(text).split()) if one_line else str(text)
+    return _MARKDOWN_SPECIAL.sub(r"\\\1", text)
+
+
 def display_name(context: NotificationContext) -> str:
     """Return a human-friendly name for the entity in a notification.
 
@@ -126,7 +150,7 @@ def used_by_line(used_by: Iterable[EntityUser] | None) -> str | None:
     )
     if not users:
         return None
-    labels = [user.label for user in users]
+    labels = [escape_markdown(user.label) for user in users]
     shown, more = labels[:MAX_USED_BY], len(labels) - MAX_USED_BY
     if more > 0:
         text = f"{', '.join(shown)} and {more} more"
@@ -234,7 +258,7 @@ class IssueDetectedTemplate(NotificationTemplate):
         phrasing = _ISSUE_PHRASING.get(issue, f"has an issue ({issue})")
         title = f"{severity_emoji(context.severity)} {name} {phrasing}".strip()
 
-        lines = [f"**{name}** (`{context.entity_id}`)"]
+        lines = [f"**{escape_markdown(name)}** (`{context.entity_id}`)"]
 
         if context.detected_at:
             time_ago = IssueDetectedTemplate.format_time_ago(context.detected_at)
@@ -291,7 +315,7 @@ class ConnectionErrorTemplate(NotificationTemplate):
         ]
 
         if context.error:
-            lines.append(f"**Error:** {context.error}")
+            lines.append(f"**Error:** {escape_markdown(context.error, one_line=True)}")
 
         lines.extend(
             [
@@ -345,8 +369,9 @@ class ActionVerificationFailedTemplate(NotificationTemplate):
         title = f"{severity_emoji(context.severity)} {name} didn't respond".strip()
 
         lines = [
-            f"**{name}** (`{context.entity_id}`)",
-            f"`{service}` expected **{expected_state}** but it's still **{actual_state}** "
+            f"**{escape_markdown(name)}** (`{context.entity_id}`)",
+            f"`{service}` expected **{escape_markdown(expected_state)}** but it's still "
+            f"**{escape_markdown(actual_state)}** "
             f"after {delay_seconds}s.",
             "",
             "Long-press this notification to acknowledge it.",
@@ -380,7 +405,8 @@ class SelfCheckTemplate(NotificationTemplate):
 
         problems = (context.extra or {}).get("problems", [])
         lines = ["**HA Boss's own alerting pipeline needs attention:**", ""]
-        lines.extend(f"- {problem}" for problem in problems)
+        # Problems carry exception text and configured names: shown as written
+        lines.extend(f"- {escape_markdown(problem, one_line=True)}" for problem in problems)
         lines.extend(["", "Until this is fixed, some alerts may not reach you."])
 
         message = "\n".join(lines)
@@ -422,13 +448,13 @@ class IntegrationProblemTemplate(NotificationTemplate):
         phrasing = INTEGRATION_PHRASING.get(kind, f"has a problem ({kind})")
         title = f"{severity_emoji(context.severity)} {name} {phrasing}".strip()
 
-        lines = [f"**{name}** (`{domain}` integration)"]
+        lines = [f"**{escape_markdown(name)}** (`{domain}` integration)"]
         status = f"Status: **{kind}**"
         if context.detected_at:
             status += f" since {IntegrationProblemTemplate.format_time_ago(context.detected_at)}"
         lines.append(status + ".")
         if extra.get("reason"):
-            lines.append(f"Reason: {extra['reason']}")
+            lines.append(f"Reason: {escape_markdown(extra['reason'], one_line=True)}")
         if kind == "reauth":
             lines.extend(["", "Its credentials stopped working; sign in again to restore it."])
 
@@ -468,7 +494,7 @@ class RepairIssueTemplate(NotificationTemplate):
         domain = extra.get("domain")
         title = f"{severity_emoji(context.severity)} Repair: {name}".strip()
 
-        lines = [f"**{name}**"]
+        lines = [f"**{escape_markdown(name)}**"]
         raised = f"Raised by the `{domain}` integration" if domain else "Raised"
         if extra.get("issue_domain"):
             raised += f" about `{extra['issue_domain']}`"
@@ -476,7 +502,8 @@ class RepairIssueTemplate(NotificationTemplate):
             raised += f" {RepairIssueTemplate.format_time_ago(context.detected_at)}"
         lines.append(f"{raised}. Severity: **{context.severity.value}**.")
         if extra.get("breaks_in_ha_version"):
-            lines.append(f"Breaks in Home Assistant {extra['breaks_in_ha_version']}.")
+            version = escape_markdown(extra["breaks_in_ha_version"])
+            lines.append(f"Breaks in Home Assistant {version}.")
 
         # One line: mobile push swaps a link line for its tap hint
         links = []
@@ -485,7 +512,9 @@ class RepairIssueTemplate(NotificationTemplate):
             action = "fix it" if extra.get("is_fixable") else "see details"
             links.append(f"[Open Repairs in Home Assistant]({repairs_url}) to {action}")
         if extra.get("learn_more_url"):
-            links.append(f"[learn more]({extra['learn_more_url']})")
+            # Encoded parentheses: a ")" in the URL would end the link early
+            url = extra["learn_more_url"].replace("(", "%28").replace(")", "%29")
+            links.append(f"[learn more]({url})")
         if links:
             lines.extend(["", " · ".join(links)])
 
@@ -529,6 +558,7 @@ class IssueGroupTemplate(NotificationTemplate):
                 count = f"{len(members)} {'entity' if len(members) == 1 else 'entities'}"
         else:
             count = f"{len(members)} {'entity' if len(members) == 1 else 'entities'}"
+        # Titles are plain text in Home Assistant and in pushes: not escaped
         title = f"{severity_emoji(context.severity)} {name}: {count} {problem}".strip()
 
         lines = []
@@ -537,9 +567,9 @@ class IssueGroupTemplate(NotificationTemplate):
             lines.extend([f"First one since {since}.", ""])
         listed = sorted(members, key=lambda m: (str(m.get("device") or ""), str(m.get("name"))))
         for member in listed[: IssueGroupTemplate.MAX_LISTED]:
-            where = f"{member['device']} — " if member.get("device") else ""
+            where = f"{escape_markdown(member['device'])} — " if member.get("device") else ""
             lines.append(
-                f"- {where}**{member.get('name')}** (`{member.get('entity_id')}`): "
+                f"- {where}**{escape_markdown(member.get('name'))}** (`{member.get('entity_id')}`): "
                 f"{member.get('issue_type')}"
             )
         if len(listed) > IssueGroupTemplate.MAX_LISTED:
