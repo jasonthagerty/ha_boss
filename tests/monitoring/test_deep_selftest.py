@@ -228,3 +228,22 @@ async def test_unknown_version_is_ignored(
         selftest.run.assert_not_awaited()
     finally:
         await db.close()
+
+
+@pytest.mark.asyncio
+async def test_rows_of_a_source_turned_off_do_not_count(
+    tmp_path, config, ha_client, notification_manager, ws_client
+):
+    """Only left-over scene rows: nothing is monitored, so the monitored set is empty."""
+    db = await init_database(tmp_path / "test.db")
+    try:
+        await _seed_discovery(db, automations_found=0, automation_refs=0, scene_refs=2)
+        config.monitoring.auto_discovery.include_scenes = False
+        selftest = _make_selftest(config, ha_client, db, notification_manager, ws_client)
+
+        with patch("ha_boss.monitoring.deep_selftest.run_self_check", AsyncMock(return_value=[])):
+            problems = await selftest.run(trigger="startup")
+
+        assert any("Monitored set is empty" in p for p in problems)
+    finally:
+        await db.close()
