@@ -567,6 +567,29 @@ class TestMobilePush:
         assert "](" not in body and url not in body
 
     @pytest.mark.asyncio
+    async def test_markdown_in_names_shows_as_written(self, mock_ha_client: AsyncMock) -> None:
+        """Escaped in the HA notification; plain in the push, where a name isn't a link."""
+        manager = NotificationManager(_mobile_config(["notify.mobile_app_jason"]), mock_ha_client)
+        context = NotificationContext(
+            notification_type=NotificationType.ISSUE_DETECTED,
+            severity=NotificationSeverity.WARNING,
+            entity_id="light.porch",
+            friendly_name="Porch *dusk* [x](y) a_b",
+            issue_type="unavailable",
+            extra={"integration_url": "/config/integrations/integration/hue"},
+        )
+
+        await manager.notify(context)
+
+        created = mock_ha_client.create_persistent_notification.await_args.kwargs["message"]
+        assert r"**Porch \*dusk\* \[x\](y) a\_b** (`light.porch`)" in created
+        [push] = self._mobile_pushes(mock_ha_client)
+        body = push.args[2]["message"]
+        assert "Porch *dusk* [x](y) a_b (light.porch)" in body.splitlines()
+        assert "Tap to open the integration in Home Assistant." in body
+        assert "\\" not in body
+
+    @pytest.mark.asyncio
     async def test_mobile_push_without_integration_url(self, mock_ha_client: AsyncMock) -> None:
         manager = NotificationManager(_mobile_config(["notify.mobile_app_jason"]), mock_ha_client)
         context = NotificationContext(

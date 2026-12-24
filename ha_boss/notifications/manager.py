@@ -18,10 +18,18 @@ logger = logging.getLogger(__name__)
 # the action handler knows which notification to clear.
 _ACK_ACTION_PREFIX = "HABOSS_ACK::"
 
-# Markdown link `[text](url)`; reduced to its text in plain-text mobile pushes.
-_MARKDOWN_LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+# Markdown link `[text](url)`; reduced to its text in plain-text mobile pushes. Brackets
+# escaped by templates.escape_markdown (names from Home Assistant) aren't links. (A link
+# directly after escaped text ending in a backslash would be missed: templates start
+# links on their own line or after " · ".)
+_MARKDOWN_LINK = re.compile(r"(?<!\\)\[((?:\\.|[^\]\\])+)\]\([^)]*\)")
 # A whole line that carries a markdown link (e.g. the integration link in issue alerts).
-_MARKDOWN_LINK_LINE = re.compile(r"^[^\n]*\[[^\]]+\]\([^)]*\)[^\n]*$", re.MULTILINE)
+_MARKDOWN_LINK_LINE = re.compile(
+    r"^[^\n]*(?<!\\)\[(?:\\.|[^\]\\\n])+\]\([^)]*\)[^\n]*$", re.MULTILINE
+)
+# A character escaped by templates.escape_markdown, or a ** / ` mark (one pass, so an
+# escaped backslash before a mark doesn't hide the mark)
+_MARKDOWN_ESCAPE_OR_MARK = re.compile(r"\\([\\`*_\[\]<~])|\*\*|`")
 _PUSH_TAP_HINT = "Tap to open the integration in Home Assistant."
 
 
@@ -372,9 +380,13 @@ class NotificationManager:
 
     @staticmethod
     def _strip_markdown(text: str) -> str:
-        """Reduce markdown to plain text for mobile pushes (no literal ** or `, links -> text)."""
+        """Reduce markdown to plain text for mobile pushes.
+
+        Drops ** and ` marks, reduces links to their text and removes the escapes
+        templates.escape_markdown added, so names read as written.
+        """
         text = _MARKDOWN_LINK.sub(r"\1", text)
-        return text.replace("**", "").replace("`", "")
+        return _MARKDOWN_ESCAPE_OR_MARK.sub(lambda m: m.group(1) or "", text)
 
     async def _clear_mobile(self, notification_id: str) -> None:
         """Clear a previously-sent mobile push by its tag on all services."""

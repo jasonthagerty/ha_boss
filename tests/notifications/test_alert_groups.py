@@ -493,6 +493,25 @@ async def test_group_covered_by_an_integration_alert_does_not_push(grouper, ha_c
 
 
 @pytest.mark.asyncio
+async def test_note_shows_the_integration_title_as_written(grouper, ha_client) -> None:
+    problem = ConfigEntryProblem(
+        entry_id="mqtt1",
+        domain="mqtt",
+        title="core_mosquitto *main*",
+        kind="reauth",
+        reason=None,
+        since=T0,
+    )
+    grouper.integration_problem_alerted(problem, pushed=False)
+    grouper.add(_issue("sensor.a", entry="mqtt1"))
+    await _flush(grouper)
+    [created] = _created(ha_client)
+    assert r"Likely cause: core\_mosquitto \*main\* needs re-authentication" in created["message"]
+    [push] = _pushes(ha_client)
+    assert "Likely cause: core_mosquitto *main* needs re-authentication" in push["message"]
+
+
+@pytest.mark.asyncio
 async def test_single_entity_alert_carries_the_note_too(grouper, ha_client) -> None:
     grouper.integration_problem_alerted(_problem(kind="reauth"), pushed=True)
     grouper.add(_issue("sensor.a", entry="mqtt1"))
