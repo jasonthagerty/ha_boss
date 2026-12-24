@@ -162,7 +162,8 @@ class DeepSelfTest:
             sources: list[tuple[str, int, Any]] = [
                 ("automations", refresh.automations_found, AutomationEntity)
             ]
-            # Rows of a source turned off are left over and not monitored
+            # Rows of a source turned off are left over and not monitored, and its count
+            # in the refresh is 0 (it wasn't fetched), so it has nothing to check
             if discovery.include_scenes:
                 sources.append(("scenes", refresh.scenes_found, SceneEntity))
             if discovery.include_scripts:
